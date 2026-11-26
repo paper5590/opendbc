@@ -44,6 +44,7 @@ VOLVO_PARTY_BUS = 2
 # Shared platform-independent addresses
 VOLVO_SPEED         = 0x60
 VOLVO_LCA_STEER     = 0x58
+VOLVO_LCA_RATE_OF_CHANGE_MAX = 80  # volvo.h
 VOLVO_LCA_2         = 0x69
 VOLVO_LCA_3         = 0x57
 VOLVO_LCA_4         = 0x90
@@ -130,6 +131,23 @@ class TestVolvoSafetyBase(common.CarSafetyTest):
     return None
 
   # ---- Volvo-specific consistency tests ----
+
+  def _lca_msg(self, enabled: bool, rate: int):
+    values = {"LCA_ENABLE_INV": 0 if enabled else 1, "LCA_RATE_OF_CHANGE": rate}
+    return self.mid_packer.make_can_msg_safety("LCA", VOLVO_PARTY_BUS, values)
+
+  def test_lca_rate_of_change_limit(self):
+    """
+    An enabled LCA frame (0x58) can't ask the PSCM for a faster steering rate
+    than openpilot's 80 (about 25 deg/s), engaged or not. A disabled frame is
+    the stock passthrough, which carries 251 there.
+    """
+    for controls_allowed in (True, False):
+      self.safety.set_controls_allowed(controls_allowed)
+      for rate in range(256):
+        with self.subTest(controls_allowed=controls_allowed, rate=rate):
+          self.assertEqual(rate <= VOLVO_LCA_RATE_OF_CHANGE_MAX, self._tx(self._lca_msg(True, rate)))
+          self.assertTrue(self._tx(self._lca_msg(False, rate)))
 
   def test_tx_hook_wrong_bus_blocked(self):
     """
