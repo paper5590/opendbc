@@ -37,6 +37,11 @@
 // harnesses: implied LSB 0.0039736 and 0.0039792 m/s.
 #define VOLVO_SPEED_TO_MS 0.003977
 
+// LCA (0x58) byte 4, LCA_RATE_OF_CHANGE: how fast the PSCM may move the wheel while LCA is enabled
+// (byte 0 bit 3, LCA_ENABLE_INV, is 0). openpilot sends 80 (about 25 deg/s); the stock frame has
+// LCA disabled and 251 here.
+#define VOLVO_LCA_RATE_OF_CHANGE_MAX 80U
+
 
 // CAN bus definitions for Volvo
 // Using same naming as carstate.py for consistency: main, pt, party
@@ -136,43 +141,71 @@ static bool volvo_tx_hook(const CANPacket_t *msg) {
   bool tx = true;
 
   // Very relaxed safety policy - only basic frame ID checks
+  // NOTE: the wrong-bus rejections below are unreachable defense-in-depth:
+  // safety_tx_hook() only calls this hook after the message passes the
+  // VOLVO_TX_MSGS allowlist, which already pins each TX address to a single
+  // bus (and VOLVO_DRIVER_INPUT/VOLVO_SAS are not TX'able on any bus).
+  // Hence the GCOV_EXCL markers, following the defaults.h convention.
+  // test_volvo.py's test_tx_hook_wrong_bus_blocked pins down the blocked
+  // wrong-bus TX behavior at the safety_tx_hook() level.
   if (msg->addr == VOLVO_LCA_STEER) {
     // LCA message flows: VCU1 (main bus) -> PSCM (party bus)
     // We're acting as VCU1, so we send LCA message to party bus (bus 2)
+    // GCOV_EXCL_START
+    // Unreachable by design (allowlist pins VOLVO_LCA_STEER to the party bus)
     if (msg->bus != VOLVO_PARTY_BUS) {
       tx = false;  // Wrong bus
+    }
+    // GCOV_EXCL_STOP
+
+    // an enabled LCA frame may not ask for a faster steering rate than openpilot's
+    const bool lca_enabled = (msg->data[0] & 0x08U) == 0U;
+    if (lca_enabled && (msg->data[4] > VOLVO_LCA_RATE_OF_CHANGE_MAX)) {
+      tx = false;
     }
   }
 
   if (msg->addr == VOLVO_PSCM) {
     // PSCM message: we relay from party bus (bus 2) to main bus (bus 0)
     // So we TX on main bus (bus 0)
+    // GCOV_EXCL_START
+    // Unreachable by design (allowlist pins VOLVO_PSCM to the main bus)
     if (msg->bus != VOLVO_MAIN_BUS) {
       tx = false;  // Wrong bus
     }
+    // GCOV_EXCL_STOP
   }
 
   if (msg->addr == VOLVO_DRIVER_INPUT) {
     // Driver input message: we relay from party bus (bus 2) to main bus (bus 0)
     // So we TX on main bus (bus 0)
+    // GCOV_EXCL_START
+    // Unreachable by design (VOLVO_DRIVER_INPUT is not in VOLVO_TX_MSGS)
     if (msg->bus != VOLVO_MAIN_BUS) {
       tx = false;  // Wrong bus
     }
   }
+  // GCOV_EXCL_STOP
 
   if (msg->addr == VOLVO_SAS) {
     // SAS message: we relay from party bus (bus 2) to main bus (bus 0)
     // So we TX on main bus (bus 0)
+    // GCOV_EXCL_START
+    // Unreachable by design (VOLVO_SAS is not in VOLVO_TX_MSGS)
     if (msg->bus != VOLVO_MAIN_BUS) {
       tx = false;  // Wrong bus
     }
   }
+  // GCOV_EXCL_STOP
 
   if (msg->addr == VOLVO_LCA_2) {
     // LCA_2 -> PSCM
+    // GCOV_EXCL_START
+    // Unreachable by design (allowlist pins VOLVO_LCA_2 to the party bus)
     if (msg->bus != VOLVO_PARTY_BUS) {
       tx = false;  // Wrong bus
     }
+    // GCOV_EXCL_STOP
   }
 
   return tx;
