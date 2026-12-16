@@ -29,9 +29,9 @@ class CarControllerParams:
   # While the driver steers: a light pull toward openpilot's path that fades the harder they push, so a gentle
   # push still feels openpilot's line and a firm one gets it out of the way (no sustained counter-torque).
   # limit = OVERRIDE - FADE_SLOPE * (filtered |torque| - ENTER), between 0 and OVERRIDE, the same on both arms.
-  LCA_LIMIT_OVERRIDE = 60         # at the override threshold
-  LCA_OVERRIDE_FADE_SLOPE = 8     # limit counts less per unit of driver torque above ENTER: 0 at |torque| ~12
-  LCA_OVERRIDE_LP_ALPHA = 0.04    # ~250 ms filter on |torque| for the fade, so hand jitter doesn't ripple
+  LCA_LIMIT_OVERRIDE = 30         # at the override threshold (60 still felt like counter-torque on the road)
+  LCA_OVERRIDE_FADE_SLOPE = 6     # limit counts less per unit of driver torque above ENTER: 0 at |torque| 10
+  LCA_OVERRIDE_LP_ALPHA = 0.1     # ~100 ms filter on |torque| for the fade: lets go quickly, still smooths hand jitter
   # Driver steering = |steeringTorque| above ENTER; it ends once it stays below EXIT for RELEASE_HOLD.
   # An optional hold keeps a short relax mid lane change inside one override, so the limit doesn't
   # rebuild and collapse again (a tap); kept short (0.3 s) since a long wait felt like a delay.
@@ -39,7 +39,7 @@ class CarControllerParams:
   LCA_OVERRIDE_EXIT = 3
   LCA_RELEASE_HOLD_FRAMES = 30    # 0.3 s after release before rebuilding: catches the quickest relax-and-push, barely noticeable
   LCA_LIMIT_DOWN_RATE = 2500      # counts/s: full to light in ~0.2 s when the driver takes over
-  LCA_LIMIT_UP_RATE = 230         # counts/s: light to full in ~2.4 s after release (stock Pilot Assist rate)
+  LCA_LIMIT_UP_RATE = 150         # counts/s: light to full in ~3.9 s after release, a gentle takeover
 
   # Angle limits for rate limiting
   ANGLE_LIMITS: AngleSteeringLimits = AngleSteeringLimits(

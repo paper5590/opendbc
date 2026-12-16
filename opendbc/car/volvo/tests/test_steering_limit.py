@@ -4,6 +4,10 @@ from opendbc.car.volvo.steering_limit import SteeringLimit
 from opendbc.car.volvo.values import CarControllerParams as P
 
 
+# long enough to reach full strength after engaging, whatever the rebuild rate
+ENGAGE_FRAMES = int(P.LCA_LIMIT_MAX / P.LCA_LIMIT_UP_RATE * 100) + 20
+
+
 class Hold1s(P):
   LCA_RELEASE_HOLD_FRAMES = 100
 
@@ -15,7 +19,7 @@ def run(sl: SteeringLimit, torque: float, frames: int, lat_active: bool = True) 
 class TestSteeringLimit(unittest.TestCase):
   def setUp(self):
     self.sl = SteeringLimit()
-    run(self.sl, 0, 400)  # engaged, openpilot steering alone
+    run(self.sl, 0, ENGAGE_FRAMES)  # engaged, openpilot steering alone
 
   def test_inactive_is_zero(self):
     self.assertEqual(0.0, run(SteeringLimit(), 0, 10, lat_active=False)[-1])
@@ -35,19 +39,19 @@ class TestSteeringLimit(unittest.TestCase):
     gentle = run(self.sl, -(P.LCA_OVERRIDE_ENTER + 1), 300)[-1]
     self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE - P.LCA_OVERRIDE_FADE_SLOPE, gentle, delta=1)
     sl = SteeringLimit()
-    run(sl, 0, 400)
+    run(sl, 0, ENGAGE_FRAMES)
     self.assertEqual(0.0, run(sl, -15, 300)[-1])  # out of the way: no counter-torque left
     # pushing harder never makes it stiffer
     sl = SteeringLimit()
-    run(sl, 0, 400)
+    run(sl, 0, ENGAGE_FRAMES)
     settled = [run(sl, -t, 200)[-1] for t in (6, 8, 10, 12, 15)]
     self.assertTrue(all(b <= a for a, b in zip(settled[:-1], settled[1:], strict=True)), settled)
 
   def test_left_and_right_are_the_same(self):
     for t in (6, 9, 15):
       left, right = SteeringLimit(), SteeringLimit()
-      run(left, 0, 400)
-      run(right, 0, 400)
+      run(left, 0, ENGAGE_FRAMES)
+      run(right, 0, ENGAGE_FRAMES)
       self.assertEqual(run(left, -t, 300), run(right, t, 300))
 
   def test_release_takes_over_after_short_hold(self):
@@ -61,7 +65,7 @@ class TestSteeringLimit(unittest.TestCase):
   def test_relax_and_direction_change_within_hold_is_one_override(self):
     # with a hold: lane change left, a short relax, then a push right: no rebuild toward full (no tap)
     self.sl = SteeringLimit(Hold1s)
-    run(self.sl, 0, 400)
+    run(self.sl, 0, ENGAGE_FRAMES)
     out = run(self.sl, -9, 100) + run(self.sl, 0, Hold1s.LCA_RELEASE_HOLD_FRAMES - 5) + run(self.sl, 7, 100)
     self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out[30:]))
 
@@ -73,7 +77,7 @@ class TestSteeringLimit(unittest.TestCase):
 
   def test_release_holds_then_rebuilds_slowly(self):
     self.sl = SteeringLimit(Hold1s)
-    run(self.sl, 0, 400)
+    run(self.sl, 0, ENGAGE_FRAMES)
     run(self.sl, -9, 100)
     out = run(self.sl, 0, 600)
     hold = Hold1s.LCA_RELEASE_HOLD_FRAMES
