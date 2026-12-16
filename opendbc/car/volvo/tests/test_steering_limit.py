@@ -4,6 +4,10 @@ from opendbc.car.volvo.steering_limit import SteeringLimit
 from opendbc.car.volvo.values import CarControllerParams as P
 
 
+class Hold1s(P):
+  LCA_RELEASE_HOLD_FRAMES = 100
+
+
 def run(sl: SteeringLimit, torque: float, frames: int, lat_active: bool = True) -> list[float]:
   return [sl.update(lat_active, torque) for _ in range(frames)]
 
@@ -46,9 +50,17 @@ class TestSteeringLimit(unittest.TestCase):
       run(right, 0, 400)
       self.assertEqual(run(left, -t, 300), run(right, t, 300))
 
+  def test_release_takes_over_at_once_by_default(self):
+    run(self.sl, -9, 100)
+    out = run(self.sl, 0, 30)
+    self.assertGreater(out[1], out[0])  # rebuilding from the first frame after release
+    self.assertTrue(all(b > a for a, b in zip(out[:-1], out[1:], strict=True)))
+
   def test_relax_and_direction_change_within_hold_is_one_override(self):
-    # lane change left, a short relax, then a push right: no rebuild toward full in between (no tap)
-    out = run(self.sl, -9, 100) + run(self.sl, 0, P.LCA_RELEASE_HOLD_FRAMES - 5) + run(self.sl, 7, 100)
+    # with a hold: lane change left, a short relax, then a push right: no rebuild toward full (no tap)
+    self.sl = SteeringLimit(Hold1s)
+    run(self.sl, 0, 400)
+    out = run(self.sl, -9, 100) + run(self.sl, 0, Hold1s.LCA_RELEASE_HOLD_FRAMES - 5) + run(self.sl, 7, 100)
     self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out[30:]))
 
   def test_light_steering_keeps_override(self):
@@ -58,9 +70,11 @@ class TestSteeringLimit(unittest.TestCase):
     self.assertEqual(P.LCA_LIMIT_OVERRIDE, out[-1])
 
   def test_release_holds_then_rebuilds_slowly(self):
+    self.sl = SteeringLimit(Hold1s)
+    run(self.sl, 0, 400)
     run(self.sl, -9, 100)
     out = run(self.sl, 0, 600)
-    hold = P.LCA_RELEASE_HOLD_FRAMES
+    hold = Hold1s.LCA_RELEASE_HOLD_FRAMES
     self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out[:hold - 1]))
     rebuild_frames = next(i for i, x in enumerate(out) if x == P.LCA_LIMIT_MAX) - hold
     expected = (P.LCA_LIMIT_MAX - P.LCA_LIMIT_OVERRIDE) / P.LCA_LIMIT_UP_RATE * 100
