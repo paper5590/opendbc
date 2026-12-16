@@ -22,28 +22,46 @@ class TestSteeringLimit(unittest.TestCase):
     # resting hands below the entry threshold don't lower it
     self.assertTrue(all(x == P.LCA_LIMIT_MAX for x in run(self.sl, P.LCA_OVERRIDE_ENTER, 300)))
 
-  def test_driver_takes_over_fast_to_light_pull(self):
+  def test_driver_takes_over_fast(self):
     out = run(self.sl, -9, 25)  # driver steers left
-    self.assertEqual(P.LCA_LIMIT_OVERRIDE, out[-1])
-    self.assertLessEqual(next(i for i, x in enumerate(out) if x == P.LCA_LIMIT_OVERRIDE), 25)
-    # never below the light pull while the driver steers: openpilot keeps a gentle pull toward its path
-    self.assertGreaterEqual(min(run(self.sl, -15, 200)), P.LCA_LIMIT_OVERRIDE)
+    self.assertLessEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
+    self.assertLessEqual(next(i for i, x in enumerate(out) if x <= P.LCA_LIMIT_OVERRIDE), 25)
+
+  def test_gentle_push_keeps_light_pull_firm_push_fades(self):
+    gentle = run(self.sl, -(P.LCA_OVERRIDE_ENTER + 1), 300)[-1]
+    self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE - P.LCA_OVERRIDE_FADE_SLOPE, gentle, delta=1)
+    sl = SteeringLimit()
+    run(sl, 0, 400)
+    self.assertEqual(0.0, run(sl, -15, 300)[-1])  # out of the way: no counter-torque left
+    # pushing harder never makes it stiffer
+    sl = SteeringLimit()
+    run(sl, 0, 400)
+    settled = [run(sl, -t, 200)[-1] for t in (6, 8, 10, 12, 15)]
+    self.assertTrue(all(b <= a for a, b in zip(settled[:-1], settled[1:], strict=True)), settled)
+
+  def test_left_and_right_are_the_same(self):
+    for t in (6, 9, 15):
+      left, right = SteeringLimit(), SteeringLimit()
+      run(left, 0, 400)
+      run(right, 0, 400)
+      self.assertEqual(run(left, -t, 300), run(right, t, 300))
 
   def test_relax_and_direction_change_within_hold_is_one_override(self):
-    # lane change left, a short relax, then a push right: no rebuild in between (no tap)
+    # lane change left, a short relax, then a push right: no rebuild toward full in between (no tap)
     out = run(self.sl, -9, 100) + run(self.sl, 0, P.LCA_RELEASE_HOLD_FRAMES - 5) + run(self.sl, 7, 100)
-    self.assertTrue(all(x == P.LCA_LIMIT_OVERRIDE for x in out[30:]))
+    self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out[30:]))
 
   def test_light_steering_keeps_override(self):
-    # torque between EXIT and ENTER after an override: the driver is still steering, keep the light pull
+    # torque between EXIT and ENTER after an override: the driver is still steering, stay at the light pull
     out = run(self.sl, -9, 50) + run(self.sl, -P.LCA_OVERRIDE_EXIT, 300)
-    self.assertTrue(all(x == P.LCA_LIMIT_OVERRIDE for x in out[30:]))
+    self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out[30:]))
+    self.assertEqual(P.LCA_LIMIT_OVERRIDE, out[-1])
 
   def test_release_holds_then_rebuilds_slowly(self):
     run(self.sl, -9, 100)
     out = run(self.sl, 0, 600)
     hold = P.LCA_RELEASE_HOLD_FRAMES
-    self.assertTrue(all(x == P.LCA_LIMIT_OVERRIDE for x in out[:hold - 1]))
+    self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out[:hold - 1]))
     rebuild_frames = next(i for i, x in enumerate(out) if x == P.LCA_LIMIT_MAX) - hold
     expected = (P.LCA_LIMIT_MAX - P.LCA_LIMIT_OVERRIDE) / P.LCA_LIMIT_UP_RATE * 100
     self.assertAlmostEqual(expected, rebuild_frames, delta=3)
