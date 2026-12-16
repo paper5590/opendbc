@@ -50,11 +50,13 @@ class TestSteeringLimit(unittest.TestCase):
       run(right, 0, 400)
       self.assertEqual(run(left, -t, 300), run(right, t, 300))
 
-  def test_release_takes_over_at_once_by_default(self):
+  def test_release_takes_over_after_short_hold(self):
     run(self.sl, -9, 100)
-    out = run(self.sl, 0, 30)
-    self.assertGreater(out[1], out[0])  # rebuilding from the first frame after release
-    self.assertTrue(all(b > a for a, b in zip(out[:-1], out[1:], strict=True)))
+    hold = P.LCA_RELEASE_HOLD_FRAMES
+    self.assertLessEqual(hold, 50)  # a short wait: a long one felt like a delay
+    out = run(self.sl, 0, hold + 50)
+    self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out[:hold - 1]))
+    self.assertGreater(out[-1], P.LCA_LIMIT_OVERRIDE)  # taking over right after the hold
 
   def test_relax_and_direction_change_within_hold_is_one_override(self):
     # with a hold: lane change left, a short relax, then a push right: no rebuild toward full (no tap)

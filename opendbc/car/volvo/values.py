@@ -34,10 +34,10 @@ class CarControllerParams:
   LCA_OVERRIDE_LP_ALPHA = 0.04    # ~250 ms filter on |torque| for the fade, so hand jitter doesn't ripple
   # Driver steering = |steeringTorque| above ENTER; it ends once it stays below EXIT for RELEASE_HOLD.
   # An optional hold keeps a short relax mid lane change inside one override, so the limit doesn't
-  # rebuild and collapse again (a tap); the driver prefers openpilot taking over at once, so it's 0.
+  # rebuild and collapse again (a tap); kept short (0.3 s) since a long wait felt like a delay.
   LCA_OVERRIDE_ENTER = 5
   LCA_OVERRIDE_EXIT = 3
-  LCA_RELEASE_HOLD_FRAMES = 0     # frames to wait after release before rebuilding: 0 = take over at once (driver preference)
+  LCA_RELEASE_HOLD_FRAMES = 30    # 0.3 s after release before rebuilding: catches the quickest relax-and-push, barely noticeable
   LCA_LIMIT_DOWN_RATE = 2500      # counts/s: full to light in ~0.2 s when the driver takes over
   LCA_LIMIT_UP_RATE = 230         # counts/s: light to full in ~2.4 s after release (stock Pilot Assist rate)
 
