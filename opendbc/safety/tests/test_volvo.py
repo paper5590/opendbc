@@ -302,5 +302,35 @@ class TestVolvoSPA(TestVolvoSafetyBase):
       "BUS1_CRUISE_CONTROL", VOLVO_PT_BUS, values)
 
 
+class TestVolvoIgnition(common.CanIgnitionSafetyTest):
+  """
+  Main-bus 0x150 power state, IGN_DRAFT (byte 0 bits 5-4). The frames are the ones the car sends:
+  1 while a diagnostic interface keeps it awake with the car off (the harness ignition line is high
+  then too), 3 once the car is on, through park and reverse, 0 as it goes to sleep. 2 was never seen.
+  """
+  VOLVO_FRAMES = {0: 0xCC, 1: 0x94, 3: 0xB4}  # IGN_DRAFT -> byte 0
+  IGNITION_VALUES = tuple(VOLVO_FRAMES)
+  IGNITION_ON_VALUES = {3}
+
+  def _ignition_msg(self, value, counter=None, bus=0):
+    return common.make_msg(bus, 0x150, dat=bytes([self.VOLVO_FRAMES[value]]) + b"\x00" * 7)
+
+  def test_ignition_other_cars_0x150_ignored(self):
+    """0x150 is used by other cars (e.g. Rivian): only the exact Volvo frames are read"""
+    on = bytes([self.VOLVO_FRAMES[3]]) + b"\x00" * 7
+    for dat in (
+      bytes([0xB4]) + b"\x01" + b"\x00" * 6,  # IGN_DRAFT=3 with data in another byte
+      bytes([0xB4]) + b"\x00" * 6 + b"\x80",
+      bytes([0x30]) + b"\x00" * 7,            # IGN_DRAFT=3 bits, unknown byte 0
+      bytes([0xA4]) + b"\x00" * 7,            # IGN_DRAFT=2, never seen on the car
+      bytes([0xFF]) * 8,
+    ):
+      with self.subTest(dat=dat.hex()):
+        self.safety.init_tests()
+        self.assertFalse(self._ignition(common.make_msg(0, 0x150, dat=dat), read=False))
+        self.assertTrue(self._ignition(common.make_msg(0, 0x150, dat=on), read=True))
+        self.assertTrue(self._ignition(common.make_msg(0, 0x150, dat=dat), read=False))
+
+
 if __name__ == "__main__":
   unittest.main()

@@ -100,6 +100,20 @@ void ignition_can_hook(const CANPacket_t *msg) {
     }
     prev_counter_psa[msg->bus] = counter;
   }
+
+  // Volvo exception: 0x150 carries the car's power state (IGN_DRAFT, byte 0 bits 5-4: 0=going to sleep,
+  // 1=awake but not on, e.g. woken by a diagnostic interface, 3=on). It has no counter, and 0x150 is used by
+  // other cars, so only the exact Volvo frames are read: one of three byte 0 values, the other bytes zero
+  if (msg_matches(msg, 0x150U, 0U, 8U)) {
+    const uint8_t b0 = msg->data[0];
+    const bool volvo_frame = ((b0 == 0x94U) || (b0 == 0xB4U) || (b0 == 0xCCU)) &&
+                             ((msg->data[1] | msg->data[2] | msg->data[3] | msg->data[4] |
+                               msg->data[5] | msg->data[6] | msg->data[7]) == 0U);
+    if (volvo_frame) {
+      ignition_can = ((b0 >> 4U) & 0x3U) == 0x3U;
+      ignition_can_cnt = 0U;
+    }
+  }
 }
 
 #endif  // SAFETY_IGNITION_H
