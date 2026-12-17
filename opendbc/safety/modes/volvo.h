@@ -37,6 +37,11 @@
 // harnesses: implied LSB 0.0039736 and 0.0039792 m/s.
 #define VOLVO_SPEED_TO_MS 0.003977
 
+// LCA (0x58) byte 4, LCA_RATE_OF_CHANGE: how fast the PSCM may move the wheel while LCA is enabled
+// (byte 0 bit 3, LCA_ENABLE_INV, is 0). openpilot sends 80 (about 25 deg/s); the stock frame has
+// LCA disabled and 251 here.
+#define VOLVO_LCA_RATE_OF_CHANGE_MAX 80U
+
 
 // CAN bus definitions for Volvo
 // Using same naming as carstate.py for consistency: main, pt, party
@@ -152,6 +157,12 @@ static bool volvo_tx_hook(const CANPacket_t *msg) {
       tx = false;  // Wrong bus
     }
     // GCOV_EXCL_STOP
+
+    // an enabled LCA frame may not ask for a faster steering rate than openpilot's
+    const bool lca_enabled = (msg->data[0] & 0x08U) == 0U;
+    if (lca_enabled && (msg->data[4] > VOLVO_LCA_RATE_OF_CHANGE_MAX)) {
+      tx = false;
+    }
   }
 
   if (msg->addr == VOLVO_PSCM) {
