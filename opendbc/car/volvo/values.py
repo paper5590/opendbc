@@ -30,13 +30,13 @@ class CarControllerParams:
   # push still feels openpilot's line and a firm one gets it out of the way (no sustained counter-torque).
   # limit = OVERRIDE - FADE_SLOPE * (filtered |torque| - ENTER), between 0 and OVERRIDE, the same on both arms.
   LCA_LIMIT_OVERRIDE = 30         # at the override threshold (60 still felt like counter-torque on the road)
-  LCA_OVERRIDE_FADE_SLOPE = 6     # limit counts less per unit of driver torque above ENTER: 0 at |torque| 10
+  LCA_OVERRIDE_FADE_SLOPE = 6     # limit counts less per unit of driver torque above ENTER: 0 at |torque| 9
   LCA_OVERRIDE_LP_ALPHA = 0.1     # ~100 ms filter on |torque| for the fade: lets go quickly, still smooths hand jitter
   # Driver steering = |steeringTorque| above ENTER; it ends once it stays below EXIT for RELEASE_HOLD.
   # An optional hold keeps a short relax mid lane change inside one override, so the limit doesn't
   # rebuild and collapse again (a tap); kept short (0.3 s) since a long wait felt like a delay.
-  LCA_OVERRIDE_ENTER = 5
-  LCA_OVERRIDE_EXIT = 3
+  LCA_OVERRIDE_ENTER = 4   # gentle lane changes (driver torque 2-5) count as steering sooner; resting hands rarely reach 4
+  LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
   LCA_RELEASE_HOLD_FRAMES = 30    # 0.3 s after release before rebuilding: catches the quickest relax-and-push, barely noticeable
   LCA_LIMIT_DOWN_RATE = 2500      # counts/s: full to light in ~0.2 s when the driver takes over
   LCA_LIMIT_UP_RATE = 150         # counts/s: light to full in ~3.9 s after release, a gentle takeover
