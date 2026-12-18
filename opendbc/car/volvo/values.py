@@ -38,7 +38,8 @@ class CarControllerParams:
   # While the driver steers against openpilot's plan (mid lane change: the plan still wants the old lane), a brief
   # relax is not a release: grabbing then gave taps. Release only once the plan agrees, or hands stay off this long.
   LCA_OPPOSE_DEG = 2.0            # plan - wheel beyond this, toward the other side from the driver's push = opposing
-  LCA_OPPOSE_MAX_FRAMES = 50      # 0.5 s of relaxed hands releases anyway, so openpilot never stays limp
+  LCA_OPPOSE_MAX_FRAMES = 20      # 0.2 s of relaxed hands releases anyway: covers the 60-90 ms relaxes that gave taps,
+                                  # yet bounds the late catch (worst recorded sideways speed 1.85 m/s -> ~37 cm)
   # When the driver lets go, openpilot catches the car as the old envelope did (it still had ~100 when the driver
   # let go after a lane change, and kept rising): quickly back to RELEASE_FLOOR, then UP_RATE to full.
   LCA_LIMIT_RELEASE_FLOOR = 100
