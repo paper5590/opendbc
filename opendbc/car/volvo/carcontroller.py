@@ -75,8 +75,13 @@ class CarController(CarControllerBase):
         CS.out.steeringAngleDeg + CarControllerParams.MAX_ERR_DEG,
       ))
 
-      if not CC.latActive:
-        apply_angle = CS.out.steeringAngleDeg  # Use current angle when inactive
+      # Steering torque limit: full when openpilot steers alone, light while the driver steers
+      limit = self.steering_limit.update(lat_active, CS.out.steeringTorque)
+
+      # While the driver overrides, aim exactly where the wheel is: even at limit 0 the EPS still pulls toward
+      # a target offset from the wheel, which doubled the driver's effort in a lane change.
+      if not CC.latActive or self.steering_limit.override:
+        apply_angle = CS.out.steeringAngleDeg
 
       # Override apply_angle from live testing config if provided
       if self.liveTestingConfig:
@@ -86,9 +91,6 @@ class CarController(CarControllerBase):
 
       # No rate limiting initially - apply desired angle directly
       # TODO: Add rate limiting after basic functionality is confirmed
-
-      # Steering torque limit: full when openpilot steers alone, a light steady pull while the driver steers
-      limit = self.steering_limit.update(lat_active, CS.out.steeringTorque)
 
       # LCA - 0x58 - 100 Hz (angle-based)
       lca_overrides = self.liveTestingConfig.get('lca') if self.liveTestingConfig else None
