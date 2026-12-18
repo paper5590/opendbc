@@ -87,34 +87,40 @@ class TestSteeringLimit(unittest.TestCase):
     self.assertAlmostEqual(expected, rebuild_frames, delta=3)
     self.assertTrue(all(b >= a for a, b in zip(out[:-1], out[1:], strict=True)))  # monotonic, no dips
 
-  # agreement gate. Steering angle + = left; driver torque - = pushing left
-  def test_stays_light_while_openpilot_wants_the_old_lane(self):
-    run(self.sl, -7, 100)  # lane change to the left
-    # released, openpilot's target still 2 deg right of the wheel (old lane)
-    out = run(self.sl, 0, P.LCA_DISAGREE_MAX_FRAMES - 5, desired=-1.0, actual=1.0)
+  # cooperation. Steering angle + = left; driver torque - = pushing left
+  def test_push_against_openpilot_is_a_takeover(self):
+    out = run(self.sl, -7, 50, desired=-2.0, actual=1.0)  # driver left, openpilot wants right (old lane)
+    self.assertLessEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
+
+  def test_push_with_openpilot_keeps_it_strong(self):
+    out = run(self.sl, -7, 50, desired=3.0, actual=1.0)  # driver left, openpilot wants further left
+    self.assertEqual(P.LCA_LIMIT_MAX, min(out))
+
+  def test_countersteer_into_the_new_lane_ends_the_takeover(self):
+    # lane change right (openpilot still wants the old lane on the left), then the driver countersteers left
+    # into the new lane while openpilot also wants left: openpilot rebuilds to help straighten
+    run(self.sl, 7, 100, desired=2.0, actual=-2.0)
+    out = run(self.sl, -6, 100, desired=3.0, actual=1.0)
+    self.assertGreater(out[25], out[0])
+    self.assertGreater(out[-1], P.LCA_LIMIT_OVERRIDE)
+
+  def test_pushing_past_openpilots_target_is_against_it(self):
+    # same push direction, but the wheel already went past openpilot's target: its correction opposes the push
+    run(self.sl, -7, 50, desired=3.0, actual=1.0)
+    out = run(self.sl, -7, 50, desired=1.0, actual=3.0)
+    self.assertLessEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
+
+  def test_same_direction_jitter_keeps_the_takeover(self):
+    # mid lane change right, openpilot's target briefly 1.2 deg ahead of the wheel (same side as the push):
+    # the takeover continues, no rebuild (that was a tap)
+    run(self.sl, 7, 100, desired=2.0, actual=-1.0)  # openpilot still wants the old lane (left)
+    out = run(self.sl, 5, 50, desired=-2.2, actual=-1.0)  # its target briefly 1.2 deg right of the wheel
     self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out))
 
-  def test_takes_over_once_openpilot_agrees(self):
-    run(self.sl, -7, 100)
-    run(self.sl, 0, 50, desired=-1.0, actual=1.0)  # disagreeing: light
-    out = run(self.sl, 0, 100, desired=1.2, actual=1.0)  # the model switched lanes: agrees
-    self.assertGreater(out[-1], P.LCA_LIMIT_OVERRIDE)
-
-  def test_disagreement_is_capped(self):
-    run(self.sl, -7, 100)
-    out = run(self.sl, 0, P.LCA_DISAGREE_MAX_FRAMES + 100, desired=-1.0, actual=1.0)  # aborted lane change
-    self.assertGreater(out[-1], P.LCA_LIMIT_OVERRIDE)
-
-  def test_correction_in_the_drivers_direction_is_agreement(self):
-    run(self.sl, -7, 100)  # pushed left
-    out = run(self.sl, 0, P.LCA_RELEASE_HOLD_FRAMES + 50, desired=3.0, actual=1.0)  # openpilot wants more left
-    self.assertGreater(out[-1], P.LCA_LIMIT_OVERRIDE)
-
-  def test_mirror_for_a_right_push(self):
-    run(self.sl, 7, 100)  # lane change to the right
-    out = run(self.sl, 0, P.LCA_DISAGREE_MAX_FRAMES - 5, desired=1.0, actual=-1.0)  # wants the old lane (left)
-    self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out))
-
+  def test_small_disagreement_counts_as_against(self):
+    # openpilot's target within COOP_DEG of the wheel: no preference, a push is a takeover as before
+    out = run(self.sl, -7, 50, desired=1.5, actual=1.0)
+    self.assertLessEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
 
 if __name__ == "__main__":
   unittest.main()

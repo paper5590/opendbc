@@ -11,8 +11,9 @@ class SteeringLimit:
   out of the way. The fade follows a filtered |torque|, so hand jitter doesn't ripple. The override lasts
   until the driver's torque has stayed below EXIT for RELEASE_HOLD, then the limit rebuilds slowly. A push that
   comes back within the hold, also in the other direction, continues the same override: no rebuild and
-  re-collapse in between. After the hold it also waits, at most DISAGREE_MAX, until openpilot's target agrees with
-  the driver: not more than AGREE_DEG off the wheel on the side opposite to the driver's last push.
+  re-collapse in between. Only a push against openpilot counts: pushing the way openpilot already wants to steer
+  (its target more than COOP_DEG beyond the wheel in that direction) is cooperation, so openpilot stays strong and
+  an ongoing takeover ends at once.
   """
 
   def __init__(self, P=CarControllerParams):
@@ -21,8 +22,7 @@ class SteeringLimit:
     self.override = False
     self.hold = 0
     self.drv_filt = 0.0
-    self.push_dir = 0          # +1 driver last pushed left, -1 right (steering angle convention: + = left)
-    self.released_frames = 0   # frames since the driver's torque fell below EXIT
+    self.override_dir = 0.0   # direction of the push that started the takeover (+1 left, -1 right)
 
   def update(self, lat_active: bool, driver_torque: float, desired_angle: float = 0.0, actual_angle: float = 0.0) -> float:
     P = self.P
@@ -31,27 +31,29 @@ class SteeringLimit:
       self.override = False
       self.hold = 0
       self.drv_filt = 0.0
-      self.push_dir = 0
-      self.released_frames = 0
       return self.limit
 
     drv = abs(driver_torque)
     self.drv_filt += P.LCA_OVERRIDE_LP_ALPHA * (drv - self.drv_filt)
-    if drv > P.LCA_OVERRIDE_ENTER:
+    # steering angle convention: + = left; driver torque - = pushing left
+    push_dir = 1.0 if driver_torque < 0 else -1.0
+    cooperating = (desired_angle - actual_angle) * push_dir > P.LCA_COOP_DEG
+
+    if drv > P.LCA_OVERRIDE_ENTER and not cooperating:
+      if not self.override:
+        self.override_dir = push_dir
       self.override = True
       self.hold = P.LCA_RELEASE_HOLD_FRAMES
-      self.released_frames = 0
-      self.push_dir = 1 if driver_torque < 0 else -1  # negative torque = pushing left
     elif self.override:
-      if drv >= P.LCA_OVERRIDE_EXIT:
+      if cooperating and push_dir != self.override_dir and drv >= P.LCA_OVERRIDE_EXIT:
+        # countersteering the way openpilot wants (e.g. into the new lane): steer together. A push the same way as
+        # the one that started the takeover keeps it, even if openpilot's target briefly sits ahead of the wheel
+        self.override = False
+      elif drv >= P.LCA_OVERRIDE_EXIT:
         self.hold = P.LCA_RELEASE_HOLD_FRAMES  # still steering lightly
-        self.released_frames = 0
       else:
         self.hold -= 1
-        self.released_frames += 1
-        # openpilot's correction points against the driver's last push: it still wants the old lane
-        disagrees = (desired_angle - actual_angle) * self.push_dir < -P.LCA_AGREE_DEG
-        if self.hold <= 0 and (not disagrees or self.released_frames >= P.LCA_DISAGREE_MAX_FRAMES):
+        if self.hold <= 0:
           self.override = False
 
     if self.override:
