@@ -32,19 +32,15 @@ class CarControllerParams:
   LCA_LIMIT_OVERRIDE = 30         # at the override threshold (60 still felt like counter-torque on the road)
   LCA_OVERRIDE_FADE_SLOPE = 6     # limit counts less per unit of driver torque above ENTER: 0 at |torque| 9
   LCA_OVERRIDE_LP_ALPHA = 0.1     # ~100 ms filter on |torque| for the fade: lets go quickly, still smooths hand jitter
-  # Driver steering = |steeringTorque| above ENTER; it ends once it stays below EXIT for RELEASE_HOLD.
-  # An optional hold keeps a short relax mid lane change inside one override, so the limit doesn't
-  # rebuild and collapse again (a tap); kept short (0.3 s) since a long wait felt like a delay.
+  # Driver steering = |steeringTorque| above ENTER; it ends as soon as it drops below EXIT.
   LCA_OVERRIDE_ENTER = 4   # gentle lane changes (driver torque 2-5) count as steering sooner; resting hands rarely reach 4
   LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
-  LCA_RELEASE_HOLD_FRAMES = 30    # 0.3 s after release before rebuilding: catches the quickest relax-and-push, barely noticeable
-  # Only pushing AGAINST openpilot counts as a takeover. When the driver pushes the way openpilot already wants to
-  # steer (its target more than COOP_DEG beyond the wheel in the push direction, e.g. countersteering into the new
-  # lane at the end of a lane change), they cooperate: openpilot stays strong, and an ongoing takeover ends at once
-  # so it helps straighten. Pushing past openpilot's target flips its correction against the driver: light again.
-  LCA_COOP_DEG = 1.0
+  # When the driver lets go, openpilot catches the car as the old envelope did (it still had ~100 when the driver
+  # let go after a lane change, and kept rising): quickly back to RELEASE_FLOOR, then UP_RATE to full.
+  LCA_LIMIT_RELEASE_FLOOR = 100
+  LCA_LIMIT_CATCH_RATE = 700      # counts/s up to the floor: 30 -> 100 in 0.1 s
   LCA_LIMIT_DOWN_RATE = 2500      # counts/s: full to light in ~0.2 s when the driver takes over
-  LCA_LIMIT_UP_RATE = 150         # counts/s: light to full in ~3.9 s after release, a gentle takeover
+  LCA_LIMIT_UP_RATE = 230         # counts/s: floor to full in ~2.2 s after release, as the old envelope
 
   # Angle limits for rate limiting
   ANGLE_LIMITS: AngleSteeringLimits = AngleSteeringLimits(
