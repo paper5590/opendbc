@@ -76,7 +76,7 @@ class CarController(CarControllerBase):
       ))
 
       # Steering torque limit: full when openpilot steers alone, light while the driver steers
-      limit = self.steering_limit.update(lat_active, CS.out.steeringTorque)
+      limit = self.steering_limit.update(lat_active, CS.out.steeringTorque, actuators.steeringAngleDeg - CS.out.steeringAngleDeg)
 
       # While the driver overrides, aim exactly where the wheel is: even at limit 0 the EPS still pulls toward
       # a target offset from the wheel, which doubled the driver's effort in a lane change.

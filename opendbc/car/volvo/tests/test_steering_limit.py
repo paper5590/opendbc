@@ -69,5 +69,28 @@ class TestSteeringLimit(unittest.TestCase):
     self.assertAlmostEqual(20 * P.LCA_LIMIT_UP_RATE * 0.01, out[-1], delta=1)
 
 
+  def test_relax_while_plan_opposes_stays_light(self):
+    # driver pushes right (torque +); the plan still wants left (gap +): a brief relax is mid lane change, no grab
+    run(self.sl, 7, 50)
+    out = [self.sl.update(True, 1, 5.0) for _ in range(P.LCA_OPPOSE_MAX_FRAMES - 1)]
+    self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out))
+    self.assertTrue(self.sl.override)
+
+  def test_relax_when_plan_agrees_catches_at_once(self):
+    run(self.sl, 7, 50)
+    out = [self.sl.update(True, 1, -0.5) for _ in range(20)]   # plan with the driver: a real release
+    self.assertGreaterEqual(out[15], P.LCA_LIMIT_RELEASE_FLOOR)
+
+  def test_hands_off_releases_even_if_plan_opposes(self):
+    run(self.sl, -7, 50)                                         # pushed left, plan wants right (gap -)
+    out = [self.sl.update(True, 0, -5.0) for _ in range(P.LCA_OPPOSE_MAX_FRAMES + 20)]
+    self.assertFalse(self.sl.override)
+    self.assertGreaterEqual(out[-1], P.LCA_LIMIT_RELEASE_FLOOR)   # openpilot never stays limp
+
+  def test_plan_same_side_as_push_is_not_opposing(self):
+    run(self.sl, -7, 50)                                         # pushed left, plan also left (gap +)
+    self.sl.update(True, 1, 5.0)
+    self.assertFalse(self.sl.override)
+
 if __name__ == "__main__":
   unittest.main()

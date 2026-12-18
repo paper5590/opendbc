@@ -35,6 +35,10 @@ class CarControllerParams:
   # Driver steering = |steeringTorque| above ENTER; it ends as soon as it drops below EXIT.
   LCA_OVERRIDE_ENTER = 4   # gentle lane changes (driver torque 2-5) count as steering sooner; resting hands rarely reach 4
   LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
+  # While the driver steers against openpilot's plan (mid lane change: the plan still wants the old lane), a brief
+  # relax is not a release: grabbing then gave taps. Release only once the plan agrees, or hands stay off this long.
+  LCA_OPPOSE_DEG = 2.0            # plan - wheel beyond this, toward the other side from the driver's push = opposing
+  LCA_OPPOSE_MAX_FRAMES = 50      # 0.5 s of relaxed hands releases anyway, so openpilot never stays limp
   # When the driver lets go, openpilot catches the car as the old envelope did (it still had ~100 when the driver
   # let go after a lane change, and kept rising): quickly back to RELEASE_FLOOR, then UP_RATE to full.
   LCA_LIMIT_RELEASE_FLOOR = 100

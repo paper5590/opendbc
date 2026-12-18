@@ -18,23 +18,32 @@ class SteeringLimit:
     self.override = False
     self.catch = False   # just released: back to the floor at CATCH_RATE
     self.drv_filt = 0.0
+    self.push_dir = 0.0   # sign of the driver's last push above ENTER (torque: + = right)
+    self.relaxed = 0      # frames the driver's torque has been below EXIT
 
-  def update(self, lat_active: bool, driver_torque: float) -> float:
+  def update(self, lat_active: bool, driver_torque: float, plan_gap: float = 0.0) -> float:
+    """plan_gap: openpilot's desired angle - the wheel angle (deg, + = left)."""
     P = self.P
     if not lat_active:
       self.limit = 0.0
       self.override = False
       self.catch = False
       self.drv_filt = 0.0
+      self.relaxed = 0
       return self.limit
 
     drv = abs(driver_torque)
     self.drv_filt += P.LCA_OVERRIDE_LP_ALPHA * (drv - self.drv_filt)
+    self.relaxed = self.relaxed + 1 if drv < P.LCA_OVERRIDE_EXIT else 0
     if drv > P.LCA_OVERRIDE_ENTER:
       self.override = True
-    elif self.override and drv < P.LCA_OVERRIDE_EXIT:
-      self.override = False
-      self.catch = True
+      self.push_dir = 1.0 if driver_torque > 0 else -1.0
+    elif self.override and self.relaxed:
+      # the plan wants the other way than the driver pushed (angle + = left, torque + = right: same sign)
+      opposing = plan_gap * self.push_dir > P.LCA_OPPOSE_DEG
+      if not opposing or self.relaxed >= P.LCA_OPPOSE_MAX_FRAMES:
+        self.override = False
+        self.catch = True
 
     if self.override:
       fade = P.LCA_OVERRIDE_FADE_SLOPE * max(0.0, self.drv_filt - P.LCA_OVERRIDE_ENTER)
