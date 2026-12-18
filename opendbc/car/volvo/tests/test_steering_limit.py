@@ -12,8 +12,8 @@ class Hold1s(P):
   LCA_RELEASE_HOLD_FRAMES = 100
 
 
-def run(sl: SteeringLimit, torque: float, frames: int, lat_active: bool = True) -> list[float]:
-  return [sl.update(lat_active, torque) for _ in range(frames)]
+def run(sl: SteeringLimit, torque: float, frames: int, lat_active: bool = True, desired: float = 0.0, actual: float = 0.0) -> list[float]:
+  return [sl.update(lat_active, torque, desired, actual) for _ in range(frames)]
 
 
 class TestSteeringLimit(unittest.TestCase):
@@ -86,6 +86,34 @@ class TestSteeringLimit(unittest.TestCase):
     expected = (P.LCA_LIMIT_MAX - P.LCA_LIMIT_OVERRIDE) / P.LCA_LIMIT_UP_RATE * 100
     self.assertAlmostEqual(expected, rebuild_frames, delta=3)
     self.assertTrue(all(b >= a for a, b in zip(out[:-1], out[1:], strict=True)))  # monotonic, no dips
+
+  # agreement gate. Steering angle + = left; driver torque - = pushing left
+  def test_stays_light_while_openpilot_wants_the_old_lane(self):
+    run(self.sl, -7, 100)  # lane change to the left
+    # released, openpilot's target still 2 deg right of the wheel (old lane)
+    out = run(self.sl, 0, P.LCA_DISAGREE_MAX_FRAMES - 5, desired=-1.0, actual=1.0)
+    self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out))
+
+  def test_takes_over_once_openpilot_agrees(self):
+    run(self.sl, -7, 100)
+    run(self.sl, 0, 50, desired=-1.0, actual=1.0)  # disagreeing: light
+    out = run(self.sl, 0, 100, desired=1.2, actual=1.0)  # the model switched lanes: agrees
+    self.assertGreater(out[-1], P.LCA_LIMIT_OVERRIDE)
+
+  def test_disagreement_is_capped(self):
+    run(self.sl, -7, 100)
+    out = run(self.sl, 0, P.LCA_DISAGREE_MAX_FRAMES + 100, desired=-1.0, actual=1.0)  # aborted lane change
+    self.assertGreater(out[-1], P.LCA_LIMIT_OVERRIDE)
+
+  def test_correction_in_the_drivers_direction_is_agreement(self):
+    run(self.sl, -7, 100)  # pushed left
+    out = run(self.sl, 0, P.LCA_RELEASE_HOLD_FRAMES + 50, desired=3.0, actual=1.0)  # openpilot wants more left
+    self.assertGreater(out[-1], P.LCA_LIMIT_OVERRIDE)
+
+  def test_mirror_for_a_right_push(self):
+    run(self.sl, 7, 100)  # lane change to the right
+    out = run(self.sl, 0, P.LCA_DISAGREE_MAX_FRAMES - 5, desired=1.0, actual=-1.0)  # wants the old lane (left)
+    self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out))
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ class CarController(CarControllerBase):
       # TODO: Add rate limiting after basic functionality is confirmed
 
       # Steering torque limit: full when openpilot steers alone, a light steady pull while the driver steers
-      limit = self.steering_limit.update(lat_active, CS.out.steeringTorque)
+      limit = self.steering_limit.update(lat_active, CS.out.steeringTorque, actuators.steeringAngleDeg, CS.out.steeringAngleDeg)
 
       # LCA - 0x58 - 100 Hz (angle-based)
       lca_overrides = self.liveTestingConfig.get('lca') if self.liveTestingConfig else None

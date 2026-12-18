@@ -38,6 +38,12 @@ class CarControllerParams:
   LCA_OVERRIDE_ENTER = 4   # gentle lane changes (driver torque 2-5) count as steering sooner; resting hands rarely reach 4
   LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
   LCA_RELEASE_HOLD_FRAMES = 30    # 0.3 s after release before rebuilding: catches the quickest relax-and-push, barely noticeable
+  # After the hold, openpilot only takes over once its target agrees with the driver: while its target angle is
+  # more than AGREE_DEG off the wheel on the side opposite to the driver's last push (mid lane change it still
+  # tracks the old lane), it stays light. Rebuilding while it disagrees is what the next push collapsed: a tap.
+  # At most DISAGREE_MAX after the release, so it can't stay light indefinitely (e.g. an aborted lane change).
+  LCA_AGREE_DEG = 1.0
+  LCA_DISAGREE_MAX_FRAMES = 200   # 2 s
   LCA_LIMIT_DOWN_RATE = 2500      # counts/s: full to light in ~0.2 s when the driver takes over
   LCA_LIMIT_UP_RATE = 150         # counts/s: light to full in ~3.9 s after release, a gentle takeover
 
