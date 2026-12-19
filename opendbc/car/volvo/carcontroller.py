@@ -80,7 +80,7 @@ class CarController(CarControllerBase):
 
       # While the driver overrides, aim exactly where the wheel is: even at limit 0 the EPS still pulls toward
       # a target offset from the wheel, which doubled the driver's effort in a lane change.
-      if not CC.latActive or self.steering_limit.override:
+      if not CC.latActive or self.steering_limit.aim_at_wheel:
         apply_angle = CS.out.steeringAngleDeg
 
       # Override apply_angle from live testing config if provided

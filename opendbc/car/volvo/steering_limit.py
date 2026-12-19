@@ -20,6 +20,7 @@ class SteeringLimit:
     self.drv_filt = 0.0
     self.push_dir = 0.0   # sign of the driver's last push above ENTER (torque: + = right)
     self.relaxed = 0      # frames the driver's torque has been below EXIT
+    self.building = False # relaxed mid lane change: strength building up gradually, aiming at openpilot's plan
 
   def update(self, lat_active: bool, driver_torque: float, plan_gap: float = 0.0) -> float:
     """plan_gap: openpilot's desired angle - the wheel angle (deg, + = left)."""
@@ -30,6 +31,7 @@ class SteeringLimit:
       self.catch = False
       self.drv_filt = 0.0
       self.relaxed = 0
+      self.building = False
       return self.limit
 
     drv = abs(driver_torque)
@@ -38,12 +40,22 @@ class SteeringLimit:
     if drv > P.LCA_OVERRIDE_ENTER:
       self.override = True
       self.push_dir = 1.0 if driver_torque > 0 else -1.0
-    elif self.override and self.relaxed:
+    self.building = False
+    if self.override and self.relaxed and drv <= P.LCA_OVERRIDE_ENTER:
       # the plan wants the other way than the driver pushed (angle + = left, torque + = right: same sign)
       opposing = plan_gap * self.push_dir > P.LCA_OPPOSE_DEG
-      if not opposing or self.relaxed >= P.LCA_OPPOSE_MAX_FRAMES:
+      if opposing:
+        self.building = True   # mid lane change: no hard grab, strength builds up gradually
+      else:
         self.override = False
         self.catch = True
+
+    if self.building:
+      self.limit = min(float(P.LCA_LIMIT_MAX), self.limit + P.LCA_OPPOSE_RATE * DT_CTRL)
+      if self.limit >= P.LCA_LIMIT_MAX:
+        self.override = False
+        self.building = False
+      return self.limit
 
     if self.override:
       fade = P.LCA_OVERRIDE_FADE_SLOPE * max(0.0, self.drv_filt - P.LCA_OVERRIDE_ENTER)
@@ -58,3 +70,8 @@ class SteeringLimit:
       if self.limit >= P.LCA_LIMIT_RELEASE_FLOOR:
         self.catch = False
     return self.limit
+
+  @property
+  def aim_at_wheel(self) -> bool:
+    """While the driver steers, aim at the wheel (no pull-back); while building up, aim at openpilot's plan."""
+    return self.override and not self.building
