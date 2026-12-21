@@ -131,7 +131,7 @@ class CAR(Platforms):
     [VolvoCarDocs("Polestar 2 2020+")],
     CarSpecs(
       wheelbase=2.735,
-      steerRatio=15.8,
+      steerRatio=16.2,  # paramsd learned 16.1-16.4 and 16.28 on two cars
       centerToFrontRatio=0.52,
     ),
   )

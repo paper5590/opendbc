@@ -25,7 +25,10 @@ class CarInterface(CarInterfaceBase):
 
     ret.dashcamOnly = False
 
-    ret.steerActuatorDelay = 0.3
+    # Polestar 2: measured lateral delay is ~0.28 s (desired vs actual lateral accel, 50 windows, 5 city drives),
+    # and a fully converged lagd on a second car learned 0.29 s. lagd only learns above 50 mph, so city drivers sat on
+    # the 0.3 + 0.2 = 0.5 s fallback and the car turned in early. 0.1 + 0.2 = 0.3 s matches.
+    ret.steerActuatorDelay = 0.1 if candidate == CAR.POLESTAR_2 else 0.3
     ret.steerLimitTimer = 0.1
     ret.steerAtStandstill = True
 
