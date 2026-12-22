@@ -52,50 +52,55 @@ class TestSteeringLimit(unittest.TestCase):
     out = run(self.sl, -9, 50) + run(self.sl, -P.LCA_OVERRIDE_EXIT, 300)
     self.assertTrue(all(x <= P.LCA_LIMIT_OVERRIDE for x in out[30:]))
 
-  def test_release_catches_at_once_then_old_rate(self):
-    run(self.sl, -9, 100)
+  def test_release_climbs_steadily_at_once(self):
+    start = run(self.sl, 7, 100)[-1]
     out = run(self.sl, 0, 400)
-    # back to the floor within ~0.15 s of letting go
-    self.assertGreaterEqual(out[15], P.LCA_LIMIT_RELEASE_FLOOR)
-    # then the old envelope's rate to full
-    full = next(i for i, x in enumerate(out) if x == P.LCA_LIMIT_MAX)
-    expected = 15 + (P.LCA_LIMIT_MAX - P.LCA_LIMIT_RELEASE_FLOOR) / P.LCA_LIMIT_UP_RATE * 100
-    self.assertAlmostEqual(expected, full, delta=10)
-    self.assertTrue(all(b >= a for a, b in zip(out[:-1], out[1:], strict=True)))  # monotonic, no dips
+    self.assertFalse(self.sl.override)
+    # from the first frame, one steady rate: no wait, no jump
+    self.assertAlmostEqual(start + 0.1 * P.LCA_LIMIT_UP_RATE, out[9], delta=1)
+    self.assertAlmostEqual(start + P.LCA_LIMIT_UP_RATE, out[99], delta=1)
+    steps = [y - x for x, y in zip(out[:-1], out[1:], strict=True)]
+    self.assertTrue(all(0 <= d <= P.LCA_LIMIT_UP_RATE * 0.01 + 1e-6 for d in steps))
+    self.assertEqual(P.LCA_LIMIT_MAX, out[-1])
 
-  def test_engaging_ramps_without_the_catch(self):
-    # the fast catch is only for a release after the driver steered, not for engaging
+  def test_twitch_after_release_keeps_climbing(self):
+    # torque 2-4 after letting go isn't a new push: the strength must not fall back
+    run(self.sl, 7, 50)
+    out = run(self.sl, 0, 30) + run(self.sl, 3, 10) + run(self.sl, 0, 30)
+    self.assertTrue(all(b >= a for a, b in zip(out[:-1], out[1:], strict=True)))
+
+  def test_climb_pauses_while_driver_still_pushes(self):
+    run(self.sl, 7, 50)
+    reached = run(self.sl, 0, 20)[-1]
+    self.assertTrue(all(x == reached for x in run(self.sl, P.LCA_CLIMB_PAUSE, 100)))   # doesn't grow against the hand
+    self.assertGreater(run(self.sl, 0, 1)[-1], reached)                                # relaxed: climbs on at once
+    run(self.sl, 0, ENGAGE_FRAMES)
+    self.assertEqual(P.LCA_LIMIT_MAX, run(self.sl, P.LCA_CLIMB_PAUSE, 100)[-1])          # full again: same as normal driving
+
+  def test_brief_relax_barely_adds_strength(self):
+    before = run(self.sl, 7, 50)[-1]
+    self.assertLess(run(self.sl, 1, 9)[-1] - before, 25)
+
+  def test_engaging_ramps(self):
     out = run(SteeringLimit(), 0, 20)
     self.assertAlmostEqual(20 * P.LCA_LIMIT_UP_RATE * 0.01, out[-1], delta=1)
 
-
-  def test_relax_while_plan_opposes_builds_up_gradually(self):
-    # driver pushes right (torque +); the plan still wants left (gap +): mid lane change, no hard grab
-    start = run(self.sl, 7, 50)[-1]
-    out = [self.sl.update(True, 1, 5.0) for _ in range(100)]
-    self.assertTrue(all(b >= a for a, b in zip(out[:-1], out[1:], strict=True)))     # only rises
-    self.assertLess(out[29], 70)                                                       # 0.3 s: still light
-    self.assertAlmostEqual(out[69], start + 0.7 * P.LCA_OPPOSE_RATE, delta=2)          # steady rate from where it was
-    self.assertFalse(self.sl.aim_at_wheel)                                             # aims at openpilot's plan
-    run(self.sl, 7, 30)                                                                # pushes again: gives way
-    self.assertLessEqual(self.sl.limit, P.LCA_LIMIT_OVERRIDE)
-    self.assertTrue(self.sl.aim_at_wheel)
-
-  def test_relax_when_plan_agrees_catches_at_once(self):
+  def test_aims_at_plan_when_openpilot_steers(self):
+    self.assertEqual(3.0, self.sl.aim(3.0, 0.0))
     run(self.sl, 7, 50)
-    out = [self.sl.update(True, 1, -0.5) for _ in range(20)]   # plan with the driver: a real release
-    self.assertGreaterEqual(out[15], P.LCA_LIMIT_RELEASE_FLOOR)
+    run(self.sl, 0, 1)                       # let go: the real plan at once
+    self.assertEqual(3.0, self.sl.aim(3.0, 0.0))
 
-  def test_hands_off_with_plan_opposing_reaches_full(self):
-    run(self.sl, -7, 50)                                         # pushed left, plan wants right (gap -)
-    out = [self.sl.update(True, 0, -5.0) for _ in range(800)]
-    self.assertEqual(P.LCA_LIMIT_MAX, out[-1])                   # openpilot never stays limp
-    self.assertFalse(self.sl.override)
+  def test_leans_slightly_toward_plan_while_driver_steers(self):
+    run(self.sl, P.LCA_OVERRIDE_ENTER + 1, 100)
+    lean = self.sl.aim(13.0, 10.0) - 10.0
+    self.assertGreater(lean, 0.5)
+    self.assertLessEqual(lean, P.LCA_OVERRIDE_LEAN_DEG)
+    self.assertAlmostEqual(-lean, self.sl.aim(7.0, 10.0) - 10.0)       # same both ways
+    self.assertAlmostEqual(10.1, self.sl.aim(10.1, 10.0))              # never past the plan
+    run(self.sl, 15, 200)                                             # firm push: out of the way
+    self.assertEqual(10.0, self.sl.aim(13.0, 10.0))
 
-  def test_plan_same_side_as_push_is_not_opposing(self):
-    run(self.sl, -7, 50)                                         # pushed left, plan also left (gap +)
-    self.sl.update(True, 1, 5.0)
-    self.assertFalse(self.sl.override)
 
 if __name__ == "__main__":
   unittest.main()

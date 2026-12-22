@@ -35,16 +35,10 @@ class CarControllerParams:
   # Driver steering = |steeringTorque| above ENTER; it ends as soon as it drops below EXIT.
   LCA_OVERRIDE_ENTER = 4   # gentle lane changes (driver torque 2-5) count as steering sooner; resting hands rarely reach 4
   LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
-  # While the driver steers against openpilot's plan (mid lane change: the plan still wants the old lane), a brief
-  # relax is not a release: grabbing then gave taps. Until the plan agrees, strength builds up gradually instead.
-  LCA_OPPOSE_DEG = 2.0            # plan - wheel beyond this, toward the other side from the driver's push = opposing
-  LCA_OPPOSE_RATE = 100           # counts/s while building up: 30 -> 100 in 0.7 s, 130 (firm) at 1 s, never a hard grab
-  # When the driver lets go, openpilot catches the car as the old envelope did (it still had ~100 when the driver
-  # let go after a lane change, and kept rising): quickly back to RELEASE_FLOOR, then UP_RATE to full.
-  LCA_LIMIT_RELEASE_FLOOR = 100
-  LCA_LIMIT_CATCH_RATE = 700      # counts/s up to the floor: 30 -> 100 in 0.1 s
+  LCA_OVERRIDE_LEAN_DEG = 1.0     # while the driver steers, aim this far from the wheel toward openpilot's plan; a far target felt stiff
+  LCA_CLIMB_PAUSE = 3      # after an override, the strength doesn't climb against a hand still pushing this hard (it gave taps)
   LCA_LIMIT_DOWN_RATE = 2500      # counts/s: full to light in ~0.2 s when the driver takes over
-  LCA_LIMIT_UP_RATE = 230         # counts/s: floor to full in ~2.2 s after release, as the old envelope
+  LCA_LIMIT_UP_RATE = 230         # counts/s: steady climb as soon as the driver lets go, 30 -> 145 in 0.5 s, full in ~2.5 s
 
   # Angle limits for rate limiting
   ANGLE_LIMITS: AngleSteeringLimits = AngleSteeringLimits(
