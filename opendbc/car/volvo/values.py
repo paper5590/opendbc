@@ -28,9 +28,10 @@ class CarControllerParams:
   LCA_LIMIT_MAX = 614             # full strength, the signal's saturation
   # While the driver steers: a light pull toward openpilot's path that fades the harder they push, so a gentle
   # push still feels openpilot's line and a firm one gets it out of the way (no sustained counter-torque).
-  # limit = OVERRIDE - FADE_SLOPE * (filtered |torque| - ENTER), between 0 and OVERRIDE, the same on both arms.
+  # limit = OVERRIDE - FADE_SLOPE * (filtered |torque| - ENTER), between OVERRIDE_MIN and OVERRIDE, the same on both arms.
   LCA_LIMIT_OVERRIDE = 30         # at the override threshold (60 still felt like counter-torque on the road)
-  LCA_OVERRIDE_FADE_SLOPE = 6     # limit counts less per unit of driver torque above ENTER: 0 at |torque| 9
+  LCA_LIMIT_OVERRIDE_MIN = 10     # never 0 while active: left lane changes with the limit at 0 took ~1.5x the force of openpilot off
+  LCA_OVERRIDE_FADE_SLOPE = 6     # limit counts less per unit of driver torque above ENTER: at the minimum from |torque| ~7.3
   LCA_OVERRIDE_LP_ALPHA = 0.1     # ~100 ms filter on |torque| for the fade: lets go quickly, still smooths hand jitter
   # Driver steering = |steeringTorque| above ENTER; it ends as soon as it drops below EXIT.
   LCA_OVERRIDE_ENTER = 4   # gentle lane changes (driver torque 2-5) count as steering sooner; resting hands rarely reach 4

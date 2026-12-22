@@ -11,7 +11,8 @@ class SteeringLimit:
 
   Full strength while openpilot steers alone. When the driver steers (|torque| above ENTER) it drops fast to a
   light limit that fades the harder they push, and openpilot only leans slightly from the wheel toward its plan:
-  a gentle push still feels openpilot's line, a firm one gets it out of the way. The fade follows a filtered
+  a gentle push still feels openpilot's line, a firm one gets it nearly out of the way (never to 0).
+  The fade follows a filtered
   |torque|, so hand jitter doesn't ripple. As soon as the driver lets go (|torque| below EXIT), openpilot aims at
   its plan and the strength climbs steadily to full: no wait, no jump, only a pause while the driver still pushes
   (|torque| at CLIMB_PAUSE or more; otherwise it grows against the hand, then collapses = a tap). This doesn't depend on what the plan wants:
@@ -48,7 +49,7 @@ class SteeringLimit:
 
     if self.override:
       fade = P.LCA_OVERRIDE_FADE_SLOPE * max(0.0, self.drv_filt - P.LCA_OVERRIDE_ENTER)
-      target = max(0.0, P.LCA_LIMIT_OVERRIDE - fade)
+      target = max(P.LCA_LIMIT_OVERRIDE_MIN, P.LCA_LIMIT_OVERRIDE - fade)
     else:
       target = P.LCA_LIMIT_MAX
     if self.limit > target:

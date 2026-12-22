@@ -34,7 +34,9 @@ class TestSteeringLimit(unittest.TestCase):
     self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE - P.LCA_OVERRIDE_FADE_SLOPE, gentle, delta=1)
     sl = SteeringLimit()
     run(sl, 0, ENGAGE_FRAMES)
-    self.assertEqual(0.0, run(sl, -15, 300)[-1])  # out of the way: no counter-torque left
+    out = run(sl, -15, 300)
+    self.assertEqual(P.LCA_LIMIT_OVERRIDE_MIN, out[-1])  # nearly out of the way
+    self.assertGreaterEqual(min(out), P.LCA_LIMIT_OVERRIDE_MIN)  # but never 0 while active: the wheel got heavy
     sl = SteeringLimit()
     run(sl, 0, ENGAGE_FRAMES)
     settled = [run(sl, -t, 200)[-1] for t in (6, 8, 10, 12, 15)]
@@ -99,7 +101,7 @@ class TestSteeringLimit(unittest.TestCase):
     self.assertAlmostEqual(-lean, self.sl.aim(7.0, 10.0) - 10.0)       # same both ways
     self.assertAlmostEqual(10.1, self.sl.aim(10.1, 10.0))              # never past the plan
     run(self.sl, 15, 200)                                             # firm push: out of the way
-    self.assertEqual(10.0, self.sl.aim(13.0, 10.0))
+    self.assertLess(self.sl.aim(13.0, 10.0) - 10.0, 0.5 * lean)
 
 
 if __name__ == "__main__":
