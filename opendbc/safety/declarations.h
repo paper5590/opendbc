@@ -235,6 +235,7 @@ typedef struct {
   rx_hook rx;
   tx_hook tx;
   fwd_hook fwd;
+  rx_hook rx_unchecked;  // optional, gets the messages no RX check matches. Their liveness is up to the safety mode
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
@@ -342,6 +343,13 @@ typedef struct {
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
+
+  bool flexray_box_heartbeat_seen;
+  uint32_t flexray_box_heartbeat_ts;
+  bool volvo_flexray_gas_seen;
+  uint32_t volvo_flexray_gas_ts;
+  bool volvo_flexray_cruise_seen;
+  uint32_t volvo_flexray_cruise_ts;
 } SafetyState;
 
 typedef struct {
@@ -392,6 +400,7 @@ typedef struct {
   bool volkswagen_meb_alt_crc;
 
   bool volvo_spa;
+  bool volvo_flexray_box;
 } SafetySetup;
 
 typedef struct {

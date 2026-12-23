@@ -1,9 +1,13 @@
 #pragma once
 
 #include "opendbc/safety/declarations.h"
+#include "opendbc/safety/modes/flexray_box.h"
 
 // safetyParam: 0 = CMA (XC40 Recharge), 1 = SPA (S60 Recharge, Polestar 2)
 #define VOLVO_FLAG_SPA 1U
+// Added to either: bus 1 is the FlexRay box's link instead of the front_1 CAN, gas and cruise come from FlexRay.
+// pandad connects bus 1 to the OBD pins for this flag, see panda_safety.cc
+#define VOLVO_FLAG_FLEXRAY_BOX 2U
 
 // Volvo CAN message addresses shared between CMA and SPA
 #define VOLVO_LCA_STEER           0x58U    // TX from VCU1 to PSCM, LCA steering command (0x58)
@@ -49,6 +53,58 @@
 #define VOLVO_PT_BUS      1U  // Bus.pt - VCU1 ECM side (where ECM is)
 #define VOLVO_PARTY_BUS   2U  // Bus.party - VCU PSCM/BCM2 side (BCM2, SAS, EGSM, PSCM, where LCA is sent to)
 
+// FlexRay frame IDs, see volvo_flexray.dbc
+#define VOLVO_FLEXRAY_VCU_STATUS_0E 14U  // cruise
+#define VOLVO_FLEXRAY_VCU_STATUS_1C 28U  // gas pedal
+#define VOLVO_FLEXRAY_FRAME_LEN     32U
+// forwarded at 50 Hz, matches FLEXRAY_FRAME_MAX_AGE in carstate.py
+#define VOLVO_FLEXRAY_FRAME_MAX_AGE_US 250000U
+
+static bool volvo_flexray_gas_valid(void) {
+  return flexray_box_alive() && safety.volvo_flexray_gas_seen &&
+         (safety_get_ts_elapsed(safety_ts, safety.volvo_flexray_gas_ts) <= VOLVO_FLEXRAY_FRAME_MAX_AGE_US);
+}
+
+// also needs the gas pedal: there is no engaging while the panda can't see it
+static bool volvo_flexray_cruise_valid(void) {
+  return volvo_flexray_gas_valid() && safety.volvo_flexray_cruise_seen &&
+         (safety_get_ts_elapsed(safety_ts, safety.volvo_flexray_cruise_ts) <= VOLVO_FLEXRAY_FRAME_MAX_AGE_US);
+}
+
+// Forwarded frames can't have RX checks, their CAN ID changes with the FlexRay cycle. volvo_flexray_check_stale
+// covers their absence instead.
+static void volvo_rx_unchecked_hook(const CANPacket_t *msg) {
+  if (safety_setup.volvo_flexray_box && (msg->bus == VOLVO_PT_BUS)) {
+    flexray_box_heartbeat_rx(msg);
+
+    if (flexray_box_is_frame(msg, VOLVO_FLEXRAY_VCU_STATUS_1C, VOLVO_FLEXRAY_FRAME_LEN)) {
+      safety.volvo_flexray_gas_seen = true;
+      safety.volvo_flexray_gas_ts = safety_ts;
+      // SG_ ACCEL_PEDAL : 6|15@0+ (0.00390625,0) "%"
+      uint16_t gas_raw = ((msg->data[0] & 0x7FU) << 8) | msg->data[1];
+      safety.gas_pressed = volvo_flexray_gas_valid() && ((gas_raw * 0.00390625) > 1.0); // > 1%
+    }
+
+    if (flexray_box_is_frame(msg, VOLVO_FLEXRAY_VCU_STATUS_0E, VOLVO_FLEXRAY_FRAME_LEN)) {
+      safety.volvo_flexray_cruise_seen = true;
+      safety.volvo_flexray_cruise_ts = safety_ts;
+      // SG_ CRUISE_ENABLED : 23|1@0+
+      const bool cruise_enabled = ((msg->data[2] >> 7) & 1U) != 0U;
+      pcm_cruise_check(cruise_enabled && volvo_flexray_cruise_valid());
+    }
+  }
+}
+
+// Runs on SPEED, which has an RX check: controls drop too if it goes missing
+static void volvo_flexray_check_stale(void) {
+  if (!volvo_flexray_gas_valid()) {
+    safety.gas_pressed = false;
+  }
+  if (!volvo_flexray_cruise_valid()) {
+    pcm_cruise_check(false);
+  }
+}
+
 static void volvo_rx_hook(const CANPacket_t *msg) {
   // PT bus addresses depend on the platform, set by volvo_init from safetyParam
   const uint16_t volvo_ecm_1_addr = safety_setup.volvo_spa ? VOLVO_SPA_ECM_1 : VOLVO_CMA_ECM_1;
@@ -77,6 +133,10 @@ static void volvo_rx_hook(const CANPacket_t *msg) {
       float speed = speed_raw * VOLVO_SPEED_TO_MS;
       safety.vehicle_moving = speed > 0.1;
       UPDATE_VEHICLE_SPEED(speed);
+
+      if (safety_setup.volvo_flexray_box) {
+        volvo_flexray_check_stale();
+      }
     }
   }
 
@@ -208,11 +268,17 @@ static bool volvo_tx_hook(const CANPacket_t *msg) {
     // GCOV_EXCL_STOP
   }
 
+  // only in the TX allowlist with the FlexRay box
+  if ((msg->addr == FLEXRAY_BOX_CMD) && !flexray_box_cmd_allowed(msg)) {
+    tx = false;
+  }
+
   return tx;
 }
 
 static safety_config volvo_init(uint16_t param) {
   safety_setup.volvo_spa = GET_FLAG(param, VOLVO_FLAG_SPA);
+  safety_setup.volvo_flexray_box = GET_FLAG(param, VOLVO_FLAG_FLEXRAY_BOX);
 
   // Define allowed TX messages - very permissive
   static const CanMsg VOLVO_TX_MSGS[] = {
@@ -230,6 +296,21 @@ static safety_config volvo_init(uint16_t param) {
     //{VOLVO_GEAR_POSITION, VOLVO_PARTY_BUS, 8, .check_relay = true},  // GEAR_POSITION message sent from main to party bus
     //{VOLVO_EGSM, VOLVO_MAIN_BUS, 8, .check_relay = true},  // EGSM message sent from party to main bus
     {VOLVO_PSCM_RELATED, VOLVO_MAIN_BUS, 8, .check_relay = true},  // PSCM_RELATED message sent to party bus
+  };
+
+  // the same, and the traffic to the FlexRay box
+  static const CanMsg VOLVO_FLEXRAY_BOX_TX_MSGS[] = {
+    {VOLVO_LCA_STEER, VOLVO_PARTY_BUS, 8, .check_relay = true},
+    {VOLVO_PSCM, VOLVO_MAIN_BUS, 8, .check_relay = true},
+    {VOLVO_LCA_3, VOLVO_PARTY_BUS, 8, .check_relay = true},
+    {VOLVO_LCA_2, VOLVO_PARTY_BUS, 8, .check_relay = true},
+    {VOLVO_LCA_4, VOLVO_PARTY_BUS, 8, .check_relay = true},
+    {VOLVO_LCA_5, VOLVO_PARTY_BUS, 8, .check_relay = true},
+    {VOLVO_LCA_6, VOLVO_PARTY_BUS, 8, .check_relay = true},
+    {VOLVO_LCA_7, VOLVO_PARTY_BUS, 8, .check_relay = true},
+    {VOLVO_PSCM_RELATED, VOLVO_MAIN_BUS, 8, .check_relay = true},
+    {FLEXRAY_BOX_HOST_HEARTBEAT, VOLVO_PT_BUS, 12, .check_relay = false},
+    {FLEXRAY_BOX_CMD, VOLVO_PT_BUS, 64, .check_relay = false},  // SUBSCRIBE only, see volvo_tx_hook
   };
 
   // Define RX checks - PT bus addresses depend on CMA vs SPA
@@ -273,15 +354,40 @@ static safety_config volvo_init(uint16_t param) {
     {.msg = {{VOLVO_PSCM_RELATED, VOLVO_PARTY_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
   };
 
-  if (safety_setup.volvo_spa) {
-    return BUILD_SAFETY_CFG(volvo_rx_checks_spa, VOLVO_TX_MSGS);
+  // neither platform's PT bus messages, see volvo_rx_unchecked_hook
+  static const RxCheck volvo_rx_checks_flexray_box[] = {
+    {.msg = {{VOLVO_GEAR_POSITION, VOLVO_MAIN_BUS, 8, 40U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_LCA_2, VOLVO_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_LCA_4, VOLVO_MAIN_BUS, 8, 29U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_LCA_6, VOLVO_MAIN_BUS, 8, 25U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_LCA_7, VOLVO_MAIN_BUS, 8, 29U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_SAS, VOLVO_PARTY_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_PSCM, VOLVO_PARTY_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_DRIVER_INPUT, VOLVO_PARTY_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_LCA_STEER, VOLVO_MAIN_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_LCA_3, VOLVO_MAIN_BUS, 8, 67U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_LCA_5, VOLVO_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_SPEED, VOLVO_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_SPEED_2, VOLVO_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_EGSM, VOLVO_PARTY_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{VOLVO_PSCM_RELATED, VOLVO_PARTY_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+  };
+
+  safety_config ret;
+  if (safety_setup.volvo_flexray_box) {
+    ret = BUILD_SAFETY_CFG(volvo_rx_checks_flexray_box, VOLVO_FLEXRAY_BOX_TX_MSGS);
+  } else if (safety_setup.volvo_spa) {
+    ret = BUILD_SAFETY_CFG(volvo_rx_checks_spa, VOLVO_TX_MSGS);
+  } else {
+    ret = BUILD_SAFETY_CFG(volvo_rx_checks_cma, VOLVO_TX_MSGS);
   }
-  return BUILD_SAFETY_CFG(volvo_rx_checks_cma, VOLVO_TX_MSGS);
+  return ret;
 }
 
 const safety_hooks volvo_hooks = {
   .init = volvo_init,
   .rx = volvo_rx_hook,
   .tx = volvo_tx_hook,
+  .rx_unchecked = volvo_rx_unchecked_hook,
   // No custom fwd hook - stock LCA always blocked by .check_relay = true
 };

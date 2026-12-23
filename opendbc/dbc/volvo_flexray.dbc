@@ -1,0 +1,19 @@
+CM_ "Volvo CMA/SPA FlexRay frames, as forwarded by the FlexRay box on bus 1. Address = FlexRay frame ID: opendbc/car/flexray_box.py rewrites the box's 29-bit CAN IDs before parsing. Decoded on SPA (thomasfifer/StarPilot), not verified on CMA yet.";
+
+BO_ 14 VCU_STATUS_0E: 32 XXX
+ SG_ BRAKE_PRESSED : 7|2@0+ (1,0) [0|3] "" XXX
+ SG_ PARKED : 21|1@0+ (1,0) [0|1] "" XXX
+ SG_ DRIVING_NO_CRUISE : 22|1@0+ (1,0) [0|1] "" XXX
+ SG_ CRUISE_ENABLED : 23|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 20 SWM: 32 XXX
+ SG_ LEFT_SIGNAL_ACTIVE : 74|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_SIGNAL_ACTIVE : 75|1@0+ (1,0) [0|1] "" XXX
+ SG_ LEFT_SIGNAL_PRESSED : 102|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_SIGNAL_PRESSED : 103|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 28 VCU_STATUS_1C: 32 XXX
+ SG_ ACCEL_PEDAL : 6|15@0+ (0.00390625,0) [0|100] "%" XXX
+
+CM_ SG_ 20 LEFT_SIGNAL_ACTIVE "Steady for the whole indication";
+CM_ SG_ 20 RIGHT_SIGNAL_ACTIVE "Steady for the whole indication";

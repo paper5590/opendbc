@@ -32,3 +32,15 @@ bash opendbc/safety/tests/test.sh                    # what CI runs, also requir
 - If you change the speed scale or a gas threshold, change `volvo.h`, `carstate.py` and
   `test_volvo.py` together. The self-consistency tests fail otherwise.
 - New TX message: add it to `VOLVO_TX_MSGS` in `volvo.h` and to the `_TX_*_BUS_ADDRS` lists in the test.
+
+## FlexRay box
+
+With the FlexRay box, bus 1 is its CAN-FD link instead of the front_1 CAN, and gas, cruise and blinkers come from
+forwarded FlexRay frames (`opendbc/dbc/volvo_flexray.dbc`). It is found by its heartbeat on the OBD pins while
+fingerprinting, which sets `VolvoFlags.FLEXRAY_BOX` and `VOLVO_FLAG_FLEXRAY_BOX` (safetyParam 2, added to the CMA/SPA one).
+
+- Read only: the panda lets through the host heartbeat and SUBSCRIBE, no other box command and no FlexRay payload.
+- No engaging without a fresh heartbeat (2.5 s), cruise frame and gas frame (250 ms). `volvo.h` and `carstate.py` must agree.
+- pandad connects bus 1 to the OBD pins and enables CAN-FD (`flexray_box_link.h`), so the panda firmware needs no fork,
+  but it has to be rebuilt and flashed with this `volvo.h`.
+- The frame layouts were decoded on SPA cars. Check them on a CMA car before trusting them.

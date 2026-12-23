@@ -25,6 +25,7 @@ import re
 import unittest
 from types import SimpleNamespace
 
+from opendbc.car import flexray_box as fb
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
 import opendbc.safety.tests.common as common
@@ -33,6 +34,7 @@ from opendbc.safety.tests.common import CANPackerSafety
 
 # Must match VOLVO_FLAG_SPA in opendbc/safety/modes/volvo.h
 VOLVO_FLAG_SPA = 1
+VOLVO_FLAG_FLEXRAY_BOX = 2
 
 # Must match VOLVO_SPEED_TO_MS in volvo.h and SPEED_TO_MS in carstate.py
 VOLVO_SPEED_TO_MS = 0.003977
@@ -300,6 +302,214 @@ class TestVolvoSPA(TestVolvoSafetyBase):
     values = {"CRUISE_CONTROL_SPA_ENABLED": 1 if enable else 0}
     return self.pt_packer.make_can_msg_safety(
       "BUS1_CRUISE_CONTROL", VOLVO_PT_BUS, values)
+
+
+class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
+  """
+  Volvo with the FlexRay box: bus 1 is the box's CAN-FD link, not the front_1 CAN. Gas and cruise come from
+  forwarded FlexRay frames, which count only while the box's heartbeat and both frames are fresh.
+  Read only: the comma may send the host heartbeat and SUBSCRIBE, nothing that makes the box transmit on FlexRay.
+  """
+  PT_DBC = "volvo_flexray"
+  GAS_PRESSED_THRESHOLD = 1.0  # percent
+  GAS_LSB = 0.00390625  # DBC factor
+  FRAME_MAX_AGE = 250_000      # VOLVO_FLEXRAY_FRAME_MAX_AGE_US
+  HEARTBEAT_MAX_AGE = 2_500_000  # FLEXRAY_BOX_HEARTBEAT_MAX_AGE_US
+
+  FLEXRAY_TX = {(fb.CANID_HOST_HEARTBEAT, VOLVO_PT_BUS): bytes(fb.HOST_HEARTBEAT_LEN),
+                (fb.CANID_CMD, VOLVO_PT_BUS): fb.build_cmd(fb.CMD_SUBSCRIBE, 1)}
+  TX_MSGS = TestVolvoSafetyBase.TX_MSGS + [list(k) for k in FLEXRAY_TX]
+  SCANNED_ADDRS = TestVolvoSafetyBase.SCANNED_ADDRS + [*range(0x1FFFF000, 0x1FFFF020)]
+
+  @classmethod
+  def setUpClass(cls):
+    if cls.__name__ == "TestVolvoFlexRayBoxBase":
+      raise unittest.SkipTest
+    super().setUpClass()
+
+  def setUp(self):
+    super().setUp()
+    # the generic signal tests look messages up by CAN ID, which for these is the forwarded one
+    for msg in list(self.pt_packer.dbc.addr_to_msg.values()):
+      self.packer.dbc.addr_to_msg[fb.forward_id(fb.SRC_ECU, msg.address, 0)] = msg
+    self._prime()
+
+  def _prime(self):
+    self._rx(self._heartbeat_msg())
+    self._rx(self._user_gas_msg(0))
+    self._rx(self._pcm_status_msg(False))
+
+  def _reset(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.volvo, self.SAFETY_PARAM)
+    self.safety.init_tests()
+
+  def _heartbeat_msg(self, data=None, bus=VOLVO_PT_BUS):
+    return libsafety_py.make_CANPacket(fb.CANID_HEARTBEAT, bus, fb.build_heartbeat() if data is None else data)
+
+  def _flexray_msg(self, name, values, source=fb.SRC_ECU, cycle=0, tag=fb.FWD_TAG_SINGLE, bus=VOLVO_PT_BUS, frame_id=None, length=32):
+    addr, dat, _ = self.pt_packer.make_can_msg(name, bus, values)
+    return libsafety_py.make_CANPacket(fb.forward_id(source, addr if frame_id is None else frame_id, cycle, tag), bus, dat[:length])
+
+  def _user_gas_msg(self, gas, **kwargs):
+    return self._flexray_msg("VCU_STATUS_1C", {"ACCEL_PEDAL": gas}, **kwargs)
+
+  def _pcm_status_msg(self, enable, **kwargs):
+    return self._flexray_msg("VCU_STATUS_0E", {"CRUISE_ENABLED": 1 if enable else 0}, **kwargs)
+
+  def _raw_msg(self, name, bus, raw_values):
+    msg = self.packer.dbc.name_to_msg[name]
+    if msg.address not in self.pt_packer.dbc.addr_to_msg:
+      return super()._raw_msg(name, bus, raw_values)
+    return self._flexray_msg(name, {sig: raw * msg.sigs[sig].factor + msg.sigs[sig].offset for sig, raw in raw_values.items()})
+
+  def test_tx_hook_wrong_bus_blocked(self):
+    self.safety.set_controls_allowed(True)
+    allowed = {(a, b): bytes(8) for a, b in TestVolvoSafetyBase.TX_MSGS} | self.FLEXRAY_TX
+    for (addr, _), dat in allowed.items():
+      for bus in range(4):
+        self.assertEqual((addr, bus) in allowed, self._tx(common.make_msg(bus, addr, dat=dat)), f"{addr=:#x} {bus=}")
+
+  def test_flexray_tx_without_controls(self):
+    # the box only forwards frames once it is subscribed to, which has to happen before engaging
+    self.safety.set_controls_allowed(False)
+    for (addr, bus), dat in self.FLEXRAY_TX.items():
+      self.assertTrue(self._tx(common.make_msg(bus, addr, dat=dat)))
+
+  def test_flexray_tx_lengths(self):
+    for (addr, bus), dat in self.FLEXRAY_TX.items():
+      self.assertFalse(self._tx(common.make_msg(bus, addr, dat=dat[:8])))
+
+  def test_only_subscribe_allowed(self):
+    self.safety.set_controls_allowed(True)
+    for cmd in range(0x100):
+      for major in (fb.PROTO_MAJOR, fb.PROTO_MAJOR + 1):
+        dat = bytes([major << 4]) + fb.build_cmd(cmd, 1, b"\x01")[1:]
+        self.assertEqual(cmd == fb.CMD_SUBSCRIBE and major == fb.PROTO_MAJOR,
+                         self._tx(common.make_msg(VOLVO_PT_BUS, fb.CANID_CMD, dat=dat)), f"{cmd=:#x} {major=}")
+
+  def test_no_flexray_injection(self):
+    # injection payloads go out on the 11-bit FlexRay frame ID
+    self.safety.set_controls_allowed(True)
+    for frame_id in range(0x800):
+      self.assertFalse(self._tx(common.make_msg(VOLVO_PT_BUS, frame_id, dat=bytes(32))))
+
+  def test_no_flexray_without_flag(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.volvo, self.SAFETY_PARAM & ~VOLVO_FLAG_FLEXRAY_BOX)
+    self.safety.init_tests()
+    self._prime()
+    self._rx(self._pcm_status_msg(True))
+    self.assertFalse(self.safety.get_controls_allowed())
+    for (addr, bus), dat in self.FLEXRAY_TX.items():
+      self.assertFalse(self._tx(common.make_msg(bus, addr, dat=dat)))
+
+  def test_front_1_ignored(self):
+    for dbc, cruise in (("volvo_front_1_cma", "CRUISE_CONTROL_ENABLED"), ("volvo_front_1_spa", "CRUISE_CONTROL_SPA_ENABLED")):
+      packer = CANPackerSafety(dbc)
+      self._rx(packer.make_can_msg_safety("BUS1_CRUISE_CONTROL", VOLVO_PT_BUS, {cruise: 0}))
+      self._rx(packer.make_can_msg_safety("BUS1_CRUISE_CONTROL", VOLVO_PT_BUS, {cruise: 1}))
+      self.assertFalse(self.safety.get_controls_allowed())
+      self._rx(packer.make_can_msg_safety("ECM_1", VOLVO_PT_BUS, {"ACCELERATOR_PEDAL_POS": 100}))
+      self.assertFalse(self.safety.get_gas_pressed_prev())
+
+  def test_cruise_needs_heartbeat(self):
+    self._reset()
+    self._rx(self._user_gas_msg(0))
+    self._rx(self._pcm_status_msg(True))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_cruise_needs_gas_frames(self):
+    # without the pedal the panda can't see an override, so there is no engaging
+    self._reset()
+    self._rx(self._heartbeat_msg())
+    self._rx(self._pcm_status_msg(True))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._user_gas_msg(0))
+    self._rx(self._pcm_status_msg(True))
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_controls_drop_without_cruise_frames(self):
+    self._reset()
+    self._rx(self._heartbeat_msg())
+    self._rx(self._user_gas_msg(0))
+    self.safety.set_controls_allowed(True)
+    self._rx(self._speed_msg(10))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_invalid_heartbeats(self):
+    good = fb.build_heartbeat()
+    cases = {"crc": good[:7] + bytes([good[7] ^ 1]), "major": fb.build_heartbeat(proto_major=2), "short": good[:7], "long": good + bytes(4)}
+    for name, data in cases.items():
+      with self.subTest(name):
+        self._reset()
+        self._rx(self._heartbeat_msg(data))
+        self._rx(self._user_gas_msg(0))
+        self._rx(self._pcm_status_msg(True))
+        self.assertFalse(self.safety.get_controls_allowed())
+    self._reset()
+    self._rx(self._heartbeat_msg(bus=0))
+    self._rx(self._user_gas_msg(0))
+    self._rx(self._pcm_status_msg(True))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_every_source_and_cycle(self):
+    for source in fb.GENUINE_SOURCES:
+      for cycle in (0, 4, 63):
+        with self.subTest(source=source, cycle=cycle):
+          self._reset()
+          self._prime()
+          self._rx(self._user_gas_msg(50, source=source, cycle=cycle))
+          self.assertTrue(self.safety.get_gas_pressed_prev())
+          self._rx(self._pcm_status_msg(True, source=source, cycle=cycle))
+          self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_other_frames_ignored(self):
+    for kwargs in ({"source": fb.SRC_INJECTED}, {"tag": fb.FWD_TAG_SEGMENTED}, {"tag": 0}, {"frame_id": 15}, {"length": 24}, {"bus": 0}, {"bus": 2}):
+      with self.subTest(**kwargs):
+        self._rx(self._pcm_status_msg(True, **kwargs))
+        self.assertFalse(self.safety.get_controls_allowed())
+        self._rx(self._user_gas_msg(50, **kwargs))
+        self.assertFalse(self.safety.get_gas_pressed_prev())
+
+  def _run(self, start, stop, heartbeat=True, cruise=True, gas=True):
+    for t in range(start, stop, 10_000):
+      self.safety.set_timer(t)
+      if heartbeat:
+        self._rx(self._heartbeat_msg())
+      if gas:
+        self._rx(self._user_gas_msg(50))
+      if cruise:
+        self._rx(self._pcm_status_msg(True))
+      self._rx(self._speed_msg(10))
+
+  def test_stale_disengages(self):
+    for lost, max_age in (("heartbeat", self.HEARTBEAT_MAX_AGE), ("cruise", self.FRAME_MAX_AGE), ("gas", self.FRAME_MAX_AGE)):
+      with self.subTest(lost):
+        self._reset()
+        self._prime()
+        self._run(0, 10_000)
+        self.assertTrue(self.safety.get_controls_allowed())
+        self._run(10_000, max_age + 10_000, **{lost: False})
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.assertTrue(self.safety.get_gas_pressed_prev())
+        self._run(max_age + 10_000, max_age + 20_000, **{lost: False})
+        self.assertFalse(self.safety.get_controls_allowed())
+        self.assertEqual(lost == "cruise", self.safety.get_gas_pressed_prev())  # as in carstate.py
+
+  def test_speed_without_flexray_flag_keeps_controls(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.volvo, self.SAFETY_PARAM & ~VOLVO_FLAG_FLEXRAY_BOX)
+    self.safety.init_tests()
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(10_000_000)
+    self._rx(self._speed_msg(10))
+    self.assertTrue(self.safety.get_controls_allowed())
+
+
+class TestVolvoCMAFlexRayBox(TestVolvoFlexRayBoxBase):
+  SAFETY_PARAM = VOLVO_FLAG_FLEXRAY_BOX
+
+
+class TestVolvoSPAFlexRayBox(TestVolvoFlexRayBoxBase):
+  SAFETY_PARAM = VOLVO_FLAG_SPA | VOLVO_FLAG_FLEXRAY_BOX
 
 
 class TestVolvoIgnition(common.CanIgnitionSafetyTest):

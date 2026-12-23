@@ -1,12 +1,26 @@
 from dataclasses import dataclass, field
+from enum import IntFlag
 
 from opendbc.car.structs import CarParams
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms
+from opendbc.car.flexray_box import FlexRayBoxConfig, FlexRayRoute
 from opendbc.car.lateral import AngleSteeringLimits
 from opendbc.car.docs_definitions import CarDocs, CarHarness, CarParts
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
 
 Ecu = CarParams.Ecu
+
+
+class VolvoFlags(IntFlag):
+  FLEXRAY_BOX = 1  # bus 1 is the FlexRay box's CAN-FD link instead of the front_1 CAN
+
+
+# FlexRay frames read through the box, every 4th cycle (50 Hz). Names and signals are in volvo_flexray.dbc
+FLEXRAY_BOX_CONFIG = FlexRayBoxConfig(bus=1, routes=(
+  FlexRayRoute(14, cycle_mask=0x3),  # VCU_STATUS_0E: cruise
+  FlexRayRoute(28, cycle_mask=0x3),  # VCU_STATUS_1C: gas
+  FlexRayRoute(20, cycle_mask=0x3),  # SWM: blinkers
+))
 
 
 class CarControllerParams:
@@ -77,6 +91,7 @@ class VolvoCMAPlatformConfig(PlatformConfig):
     Bus.main: 'volvo_mid_1',
     Bus.party: 'volvo_mid_1',
     Bus.pt: 'volvo_front_1_cma',
+    Bus.adas: 'volvo_flexray',  # instead of Bus.pt with VolvoFlags.FLEXRAY_BOX
   })
 
 @dataclass
@@ -85,6 +100,7 @@ class VolvoSPAPlatformConfig(PlatformConfig):
     Bus.main: 'volvo_mid_1',
     Bus.party: 'volvo_mid_1',
     Bus.pt: 'volvo_front_1_spa',
+    Bus.adas: 'volvo_flexray',  # instead of Bus.pt with VolvoFlags.FLEXRAY_BOX
   })
 
 

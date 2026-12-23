@@ -6,9 +6,11 @@ from opendbc.car.can_definitions import CanRecvCallable, CanSendCallable
 from opendbc.car.carlog import carlog
 from opendbc.car.structs import CarParams, CarParamsT
 from opendbc.car.fingerprints import eliminate_incompatible_cars, all_legacy_fingerprint_cars
+from opendbc.car.flexray_box import CANID_HEARTBEAT, HEARTBEAT_LEN, probe_flexray_box
 from opendbc.car.fw_versions import ObdCallback, get_fw_versions_ordered, get_present_ecus, match_fw_to_car
 from opendbc.car.mock.values import CAR as MOCK
 from opendbc.car.values import BRANDS
+from opendbc.car.volvo.values import FLEXRAY_BOX_CONFIG as VOLVO_FLEXRAY_BOX_CONFIG
 from opendbc.car.vin import get_vin, is_valid_vin, VIN_UNKNOWN
 
 FRAME_FINGERPRINT = 100  # 1s
@@ -140,6 +142,10 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
   if fixed_fingerprint:
     car_fingerprint = fixed_fingerprint
     source = CarParams.FingerprintSource.fixed
+
+  # the FlexRay box isn't on the pins used for fingerprinting
+  if car_fingerprint in interface_names['volvo'] and probe_flexray_box(can_recv, set_obd_multiplexing, VOLVO_FLEXRAY_BOX_CONFIG.bus):
+    finger[VOLVO_FLEXRAY_BOX_CONFIG.bus][CANID_HEARTBEAT] = HEARTBEAT_LEN
 
   carlog.error({"event": "fingerprinted", "car_fingerprint": str(car_fingerprint), "source": source, "fuzzy": not exact_match,
                 "cached": cached, "fw_count": len(car_fw), "ecu_responses": list(ecu_rx_addrs), "vin_rx_addr": vin_rx_addr,

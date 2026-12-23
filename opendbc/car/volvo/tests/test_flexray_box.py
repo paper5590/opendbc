@@ -1,0 +1,153 @@
+import unittest
+from unittest import mock
+
+from opendbc.can import CANPacker
+from opendbc.car import Bus, car_helpers, gen_empty_fingerprint, structs
+from opendbc.car import flexray_box as fb
+from opendbc.car.car_helpers import interfaces
+from opendbc.car.can_definitions import CanData
+from opendbc.car.volvo.values import CAR, VolvoFlags
+from opendbc.safety.tests.libsafety import libsafety_py
+from opendbc.testing import parameterized
+
+FLEXRAY = CANPacker('volvo_flexray')
+MID = CANPacker('volvo_mid_1')
+SAFETY_PARAMS = {CAR.VOLVO_XC40_RECHARGE: 0, CAR.VOLVO_S60_RECHARGE: 1, CAR.POLESTAR_2: 1}
+
+
+def get_params(car, box=True):
+  fingerprint = gen_empty_fingerprint()
+  if box:
+    fingerprint[1][fb.CANID_HEARTBEAT] = fb.HEARTBEAT_LEN
+  return interfaces[car].get_params(car, fingerprint, [], False, False, False)
+
+
+def forwarded(name, values, source=fb.SRC_ECU):
+  addr, dat, bus = FLEXRAY.make_can_msg(name, 1, values)
+  return fb.forward_id(source, addr, 4), dat, bus
+
+
+class TestVolvoFlexRayBox(unittest.TestCase):
+  def _start(self, car=CAR.VOLVO_XC40_RECHARGE):
+    self.CP = get_params(car)
+    self.CI = interfaces[car](self.CP)
+    self.safety = libsafety_py.libsafety
+    self.safety.set_safety_hooks(self.CP.safetyConfigs[0].safetyModel.raw, self.CP.safetyConfigs[0].safetyParam)
+    self.safety.init_tests()
+    self.frame = 0
+
+  def _step(self, n=1, heartbeat=True, cruise=False, gas=0., blinker=(0, 0)):
+    """n control frames of car, openpilot and panda together. None = the frame is missing"""
+    for _ in range(n):
+      msgs = [MID.make_can_msg('SPEED', 0, {'SPEED': 3000})]
+      if heartbeat and self.frame % 10 == 0:
+        msgs.append((fb.CANID_HEARTBEAT, fb.build_heartbeat(self.frame // 10), 1))
+      if gas is not None:
+        msgs.append(forwarded('VCU_STATUS_1C', {'ACCEL_PEDAL': gas}))
+      if cruise is not None:
+        msgs.append(forwarded('VCU_STATUS_0E', {'CRUISE_ENABLED': int(cruise)}))
+      if blinker is not None:
+        msgs.append(forwarded('SWM', {'LEFT_SIGNAL_ACTIVE': blinker[0], 'RIGHT_SIGNAL_ACTIVE': blinker[1]}, fb.SRC_VEHICLE))
+      self.safety.set_timer(self.frame * 10_000)
+      for address, dat, bus in msgs:
+        self.safety.safety_rx_hook(libsafety_py.make_CANPacket(address, bus, dat))
+      CS = self.CI.update([(1 + self.frame * 10_000_000, msgs)])
+      _, sends = self.CI.apply(structs.CarControl().as_reader(), 0)
+      self.sends = [s for s in sends if s[1] is not None]
+      for address, dat, bus in sends:
+        if bus == 1:
+          self.assertTrue(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(address, bus, dat)), hex(address))
+      self.frame += 1
+    return CS
+
+  @parameterized("car, param", SAFETY_PARAMS.items())
+  def test_params(self, car, param):
+    CP = get_params(car)
+    self.assertEqual(CP.flags, VolvoFlags.FLEXRAY_BOX)
+    self.assertEqual(CP.safetyConfigs[0].safetyParam, param | 2)
+    self.assertFalse(CP.openpilotLongitudinalControl or CP.alphaLongitudinalAvailable)
+    self.assertNotIn(Bus.pt, interfaces[car](CP).can_parsers)
+
+    CP = get_params(car, box=False)
+    self.assertEqual(CP.flags, 0)
+    self.assertEqual(CP.safetyConfigs[0].safetyParam, param)
+    self.assertNotIn(Bus.adas, interfaces[car](CP).can_parsers)
+
+  @parameterized("car, param", SAFETY_PARAMS.items())
+  def test_signals_match_panda(self, car, param):
+    self._start(car)
+    self._step(5)
+    for cruise in (False, True, False):
+      for gas in (0., 1., 1.01, 100.):
+        CS = self._step(cruise=cruise, gas=gas)
+        self.assertEqual(CS.cruiseState.enabled, cruise)
+        self.assertEqual(CS.gasPressed, gas > 1)
+        self.assertEqual(self.safety.get_controls_allowed(), cruise)
+        self.assertEqual(self.safety.get_gas_pressed_prev(), gas > 1)
+
+  def test_blinkers(self):
+    self._start()
+    for blinker in ((0, 0), (1, 0), (0, 1), (1, 1)):
+      CS = self._step(blinker=blinker)
+      self.assertEqual((CS.leftBlinker, CS.rightBlinker), tuple(map(bool, blinker)))
+
+  @parameterized("lost, timeout", [('gas', 26), ('cruise', 26), ('heartbeat', 252)])
+  def test_lost_frames(self, lost, timeout):
+    self._start()
+    ok = {'gas': 50., 'cruise': True, 'blinker': (1, 0)}
+    CS = self._step(11, **ok)
+    self.assertTrue(CS.cruiseState.enabled and CS.gasPressed and CS.leftBlinker and self.safety.get_controls_allowed())
+    CS = self._step(24, **{**ok, lost: None})
+    self.assertTrue(CS.cruiseState.enabled and self.safety.get_controls_allowed())
+    CS = self._step(timeout - 24, **{**ok, lost: None})
+    self.assertFalse(CS.cruiseState.enabled or self.safety.get_controls_allowed())
+    self.assertEqual(CS.gasPressed, lost == 'cruise')
+    self.assertEqual(self.safety.get_gas_pressed_prev(), lost == 'cruise')
+    self.assertEqual(CS.leftBlinker, lost != 'heartbeat')
+
+  def test_lost_blinker_frame_turns_them_off(self):
+    self._start()
+    ok = {'cruise': True}
+    self.assertTrue(self._step(11, blinker=(1, 0), **ok).leftBlinker)
+    CS = self._step(26, blinker=None, **ok)
+    self.assertFalse(CS.leftBlinker)
+    self.assertTrue(CS.cruiseState.enabled)
+
+  def test_subscribes_disengaged(self):
+    self._start()
+    self._step()
+    cmds = [dat for address, dat, _ in self.sends if address == fb.CANID_CMD]
+    # frames 14 (cruise), 28 (gas) and 20 (blinkers), every 4th cycle
+    self.assertEqual(cmds, [fb.build_cmd(fb.CMD_SUBSCRIBE, 1, bytes([2, 3, 14, 0, 3, 0, 28, 0, 3, 0, 20, 0, 3, 0]))])
+
+  def test_no_box_traffic_without_box(self):
+    CI = interfaces[CAR.VOLVO_XC40_RECHARGE](get_params(CAR.VOLVO_XC40_RECHARGE, box=False))
+    CI.update([(1, [])])
+    _, sends = CI.apply(structs.CarControl().as_reader(), 0)
+    self.assertFalse([s for s in sends if s[2] == 1])
+
+
+class TestVolvoFlexRayBoxDetection(unittest.TestCase):
+  def _get_car(self, car, box):
+    self.obd_calls = []
+
+    def can_recv(wait_for_one=False):
+      on_obd = bool(self.obd_calls) and self.obd_calls[-1]
+      heartbeat = [CanData(fb.CANID_HEARTBEAT, fb.build_heartbeat(), 1)]
+      return [[CanData(1, b'\x00', 0)] + (heartbeat if box and on_obd else [])]
+
+    with mock.patch.dict('os.environ', {'FINGERPRINT': car, 'SKIP_FW_QUERY': '1'}):
+      return car_helpers.get_car(can_recv, lambda msgs: None, self.obd_calls.append, False, False).CP
+
+  @parameterized("car, param", SAFETY_PARAMS.items())
+  def test_box(self, car, param):
+    self.assertEqual(self._get_car(car, True).flags, VolvoFlags.FLEXRAY_BOX)
+    self.assertFalse(self.obd_calls[-1])  # the OBD pins are left the way the rest of openpilot expects
+
+  def test_no_box(self):
+    self.assertEqual(self._get_car(CAR.VOLVO_XC40_RECHARGE, False).flags, 0)
+    self.assertFalse(self.obd_calls[-1])
+
+  def test_other_brands_not_probed(self):
+    self._get_car('TOYOTA_COROLLA_TSS2', True)
+    self.assertNotIn(True, self.obd_calls)

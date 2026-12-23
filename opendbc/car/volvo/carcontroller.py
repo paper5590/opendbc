@@ -2,10 +2,11 @@ import numpy as np
 
 from opendbc.can.packer import CANPacker
 from opendbc.car import Bus
+from opendbc.car.flexray_box import FlexRayBoxSession
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.volvo.live_testing import LiveTestingManager
 from opendbc.car.volvo.volvocan import create_lca_message, create_pscm_message, create_lca_3_message, create_lca_2_message, create_lca_4_message, create_lca_5_message, create_lca_6_message, create_lca_7_message, create_speed_message, create_speed_2_message, create_speed_3_message, create_0x1a_message, create_gear_position_message, create_egsm_message, create_pscm_related_message
-from opendbc.car.volvo.values import CarControllerParams
+from opendbc.car.volvo.values import CarControllerParams, FLEXRAY_BOX_CONFIG, VolvoFlags
 from opendbc.car.volvo.steering_limit import SteeringLimit
 
 
@@ -43,10 +44,16 @@ class CarController(CarControllerBase):
     # LCA steering torque limit, the same value on both arms; see SteeringLimit
     self.steering_limit = SteeringLimit()
 
+    self.flexray_box_session = FlexRayBoxSession(FLEXRAY_BOX_CONFIG) if CP.flags & VolvoFlags.FLEXRAY_BOX else None
+
   def update(self, CC, CS, now_nanos):
     CS.CC_frame = self.frame
     can_sends = []
     actuators = CC.actuators
+
+    # sent disengaged too: without it the box forwards no gas, cruise or blinkers
+    if self.flexray_box_session is not None:
+      can_sends.extend(self.flexray_box_session.update(self.frame, CS.flexray_box_monitor))
 
     # Detect disengagement
     if not CC.latActive and self.last_lat_active:
