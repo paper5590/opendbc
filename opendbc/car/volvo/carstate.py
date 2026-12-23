@@ -139,6 +139,9 @@ class CarState(CarStateBase):
     # blockPcmEnable prevents openpilot engagement until double-tap detected
     ret.cruiseState.enabled = cruise_raw
     ret.blockPcmEnable = use_double_tap and not self.cruise_double_tap_active
+    if self.CP.flags & VolvoFlags.FLEXRAY_RECORD_ONLY:
+      # the exception to matching the panda, which never allows controls then: the raw state is there to check the signal
+      ret.blockPcmEnable = True
 
     self.cruise_enabled_prev = cruise_raw
     self.gas_pressed_prev = ret.gasPressed

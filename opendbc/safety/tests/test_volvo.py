@@ -35,6 +35,7 @@ from opendbc.safety.tests.common import CANPackerSafety
 # Must match VOLVO_FLAG_SPA in opendbc/safety/modes/volvo.h
 VOLVO_FLAG_SPA = 1
 VOLVO_FLAG_FLEXRAY_BOX = 2
+VOLVO_FLAG_FLEXRAY_RECORD_ONLY = 4
 
 # Must match VOLVO_SPEED_TO_MS in volvo.h and SPEED_TO_MS in carstate.py
 VOLVO_SPEED_TO_MS = 0.003977
@@ -426,6 +427,18 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
     self._rx(self._user_gas_msg(0))
     self._rx(self._pcm_status_msg(True))
     self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_record_only(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.volvo, self.SAFETY_PARAM | VOLVO_FLAG_FLEXRAY_RECORD_ONLY)
+    self.safety.init_tests()
+    self._prime()
+    for enable in (True, False, True):
+      self._rx(self._pcm_status_msg(enable))
+      self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._user_gas_msg(50))
+    self.assertTrue(self.safety.get_gas_pressed_prev())
+    for (addr, bus), dat in self.FLEXRAY_TX.items():
+      self.assertTrue(self._tx(common.make_msg(bus, addr, dat=dat)))
 
   def test_controls_drop_without_cruise_frames(self):
     self._reset()

@@ -8,6 +8,8 @@
 // Added to either: bus 1 is the FlexRay box's link instead of the front_1 CAN, gas and cruise come from FlexRay.
 // pandad connects bus 1 to the OBD pins for this flag, see panda_safety.cc
 #define VOLVO_FLAG_FLEXRAY_BOX 2U
+// With VOLVO_FLAG_FLEXRAY_BOX: listen, but never allow controls
+#define VOLVO_FLAG_FLEXRAY_RECORD_ONLY 4U
 
 // Volvo CAN message addresses shared between CMA and SPA
 #define VOLVO_LCA_STEER           0x58U    // TX from VCU1 to PSCM, LCA steering command (0x58)
@@ -67,7 +69,7 @@ static bool volvo_flexray_gas_valid(void) {
 
 // also needs the gas pedal: there is no engaging while the panda can't see it
 static bool volvo_flexray_cruise_valid(void) {
-  return volvo_flexray_gas_valid() && safety.volvo_flexray_cruise_seen &&
+  return !safety_setup.volvo_flexray_record_only && volvo_flexray_gas_valid() && safety.volvo_flexray_cruise_seen &&
          (safety_get_ts_elapsed(safety_ts, safety.volvo_flexray_cruise_ts) <= VOLVO_FLEXRAY_FRAME_MAX_AGE_US);
 }
 
@@ -279,6 +281,7 @@ static bool volvo_tx_hook(const CANPacket_t *msg) {
 static safety_config volvo_init(uint16_t param) {
   safety_setup.volvo_spa = GET_FLAG(param, VOLVO_FLAG_SPA);
   safety_setup.volvo_flexray_box = GET_FLAG(param, VOLVO_FLAG_FLEXRAY_BOX);
+  safety_setup.volvo_flexray_record_only = GET_FLAG(param, VOLVO_FLAG_FLEXRAY_RECORD_ONLY);
 
   // Define allowed TX messages - very permissive
   static const CanMsg VOLVO_TX_MSGS[] = {

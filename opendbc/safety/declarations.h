@@ -401,6 +401,7 @@ typedef struct {
 
   bool volvo_spa;
   bool volvo_flexray_box;
+  bool volvo_flexray_record_only;
 } SafetySetup;
 
 typedef struct {

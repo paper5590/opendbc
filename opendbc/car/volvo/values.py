@@ -13,6 +13,12 @@ Ecu = CarParams.Ecu
 
 class VolvoFlags(IntFlag):
   FLEXRAY_BOX = 1  # bus 1 is the FlexRay box's CAN-FD link instead of the front_1 CAN
+  FLEXRAY_RECORD_ONLY = 2  # never engage
+
+
+# With the FlexRay box, openpilot only listens and never engages: gas and cruise were decoded on another car. Set to
+# False once a recording shows VCU_STATUS_0E and VCU_STATUS_1C match what the driver did
+FLEXRAY_RECORD_ONLY = True
 
 
 # FlexRay frames read through the box, every 4th cycle (50 Hz). Names and signals are in volvo_flexray.dbc

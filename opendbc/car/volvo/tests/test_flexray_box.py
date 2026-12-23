@@ -6,7 +6,7 @@ from opendbc.car import Bus, car_helpers, gen_empty_fingerprint, structs
 from opendbc.car import flexray_box as fb
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.can_definitions import CanData
-from opendbc.car.volvo.values import CAR, VolvoFlags
+from opendbc.car.volvo.values import CAR, FLEXRAY_RECORD_ONLY, VolvoFlags
 from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.testing import parameterized
 
@@ -15,11 +15,12 @@ MID = CANPacker('volvo_mid_1')
 SAFETY_PARAMS = {CAR.VOLVO_XC40_RECHARGE: 0, CAR.VOLVO_S60_RECHARGE: 1, CAR.POLESTAR_2: 1}
 
 
-def get_params(car, box=True):
+def get_params(car, box=True, record_only=False):
   fingerprint = gen_empty_fingerprint()
   if box:
     fingerprint[1][fb.CANID_HEARTBEAT] = fb.HEARTBEAT_LEN
-  return interfaces[car].get_params(car, fingerprint, [], False, False, False)
+  with mock.patch('opendbc.car.volvo.interface.FLEXRAY_RECORD_ONLY', record_only):
+    return interfaces[car].get_params(car, fingerprint, [], False, False, False)
 
 
 def forwarded(name, values, source=fb.SRC_ECU):
@@ -28,8 +29,8 @@ def forwarded(name, values, source=fb.SRC_ECU):
 
 
 class TestVolvoFlexRayBox(unittest.TestCase):
-  def _start(self, car=CAR.VOLVO_XC40_RECHARGE):
-    self.CP = get_params(car)
+  def _start(self, car=CAR.VOLVO_XC40_RECHARGE, record_only=False):
+    self.CP = get_params(car, record_only=record_only)
     self.CI = interfaces[car](self.CP)
     self.safety = libsafety_py.libsafety
     self.safety.set_safety_hooks(self.CP.safetyConfigs[0].safetyModel.raw, self.CP.safetyConfigs[0].safetyParam)
@@ -53,7 +54,7 @@ class TestVolvoFlexRayBox(unittest.TestCase):
         self.safety.safety_rx_hook(libsafety_py.make_CANPacket(address, bus, dat))
       CS = self.CI.update([(1 + self.frame * 10_000_000, msgs)])
       _, sends = self.CI.apply(structs.CarControl().as_reader(), 0)
-      self.sends = [s for s in sends if s[1] is not None]
+      self.sends = sends
       for address, dat, bus in sends:
         if bus == 1:
           self.assertTrue(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(address, bus, dat)), hex(address))
@@ -72,6 +73,24 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     self.assertEqual(CP.flags, 0)
     self.assertEqual(CP.safetyConfigs[0].safetyParam, param)
     self.assertNotIn(Bus.adas, interfaces[car](CP).can_parsers)
+
+  @parameterized("car, param", SAFETY_PARAMS.items())
+  def test_record_only(self, car, param):
+    """openpilot can't engage, whatever the car does, but the signals are still in the log to compare with the car"""
+    self.assertTrue(FLEXRAY_RECORD_ONLY)  # until the frames are verified on the car
+    self._start(car, record_only=True)
+    self.assertEqual(self.CP.safetyConfigs[0].safetyParam, param | 2 | 4)
+    self.CP.alternativeExperience |= 64  # double tap
+    for cruise in (False, True, False, True, True):
+      CS = self._step(5, cruise=cruise, gas=50., blinker=(1, 0))
+      self.assertTrue(CS.blockPcmEnable)
+      self.assertFalse(self.safety.get_controls_allowed())
+      self.assertEqual(CS.cruiseState.enabled, cruise)
+      self.assertTrue(CS.gasPressed and CS.leftBlinker)
+
+  def test_record_only_needs_box(self):
+    CP = get_params(CAR.VOLVO_XC40_RECHARGE, box=False, record_only=True)
+    self.assertEqual((CP.flags, CP.safetyConfigs[0].safetyParam), (0, 0))
 
   @parameterized("car, param", SAFETY_PARAMS.items())
   def test_signals_match_panda(self, car, param):
@@ -141,7 +160,7 @@ class TestVolvoFlexRayBoxDetection(unittest.TestCase):
 
   @parameterized("car, param", SAFETY_PARAMS.items())
   def test_box(self, car, param):
-    self.assertEqual(self._get_car(car, True).flags, VolvoFlags.FLEXRAY_BOX)
+    self.assertTrue(self._get_car(car, True).flags & VolvoFlags.FLEXRAY_BOX)
     self.assertFalse(self.obd_calls[-1])  # the OBD pins are left the way the rest of openpilot expects
 
   def test_no_box(self):
