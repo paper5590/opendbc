@@ -138,6 +138,174 @@ class TestSession(unittest.TestCase):
     self.assertEqual(len(box.step(50)), 1)
 
 
+ALL_CYCLES = (1 << 64) - 1
+
+
+class RecordingBox:
+  """The firmware's side of recording: inventory pages, the subscription list, forwarding and the STATUS counters"""
+  def __init__(self, frames, record=True):
+    self.frames = frames  # frame ID -> (payload length, data cycles)
+    self.monitor, self.session = fb.FlexRayBoxMonitor(BUS), fb.FlexRayBoxSession(CONFIG, record=record)
+    self.frame = self.cycle = self.counter = 0
+    self.alive, self.supported, self.link_loss, self.box_loss = True, True, 0, 0
+    self.subs, self.sent, self.dropped, self.replies = [], 0, 0, []
+    self.commands, self.rx_log, self.max_cycle_us = set(), [], 0.
+
+  def _command(self, dat):
+    cmd, seq, args = dat[1], dat[2], dat[4:4 + dat[3]]
+    self.commands.add(cmd)
+    status, reply = 0, b""
+    if cmd == fb.CMD_SUBSCRIBE:
+      assert args[0] in (2, 3) and args[1] <= 14 and len(args) == 2 + 4 * args[1]
+      entries = [(args[2 + 4 * i] | args[3 + 4 * i] << 8, args[4 + 4 * i], args[5 + 4 * i]) for i in range(args[1])]
+      self.subs = (self.subs if args[0] == 3 else []) + entries
+      assert len(self.subs) <= 64
+    elif not self.supported:
+      status = 3
+    elif cmd == fb.CMD_GET_INVENTORY:
+      ids = sorted(i for i in self.frames if i >= (args[1] | args[2] << 8)) if args[0] == fb.SRC_ECU else []
+      for n in range(0, max(1, min(len(ids), 24)), 3):
+        page = [(i, self.frames[i][0] // 2, 0, self.frames[i][1], 0) for i in ids[:24][n:n + 3]]
+        self.replies.append((fb.CANID_INVENTORY, fb.build_inventory(args[0], page), BUS))
+      reply = (ids[24] if len(ids) > 24 else 0).to_bytes(2, "little") + bytes(2)
+    elif cmd == fb.CMD_GET_STATUS:
+      self.replies.append((fb.CANID_STATUS, fb.build_status(self.sent, self.dropped), BUS))
+    else:
+      raise AssertionError(cmd)
+    self.replies.append((fb.CANID_CMD_ACK, bytes([cmd, seq, status]) + reply, BUS))
+
+  def step(self, n=1):
+    for _ in range(n):
+      rx, self.replies = self.replies, []
+      if self.alive and self.frame % 10 == 0:
+        rx.append((fb.CANID_HEARTBEAT, fb.build_heartbeat(self.counter), BUS))
+        self.counter += 1
+      for _ in range(2 if self.alive else 0):  # 5 ms FlexRay cycles
+        cycle_us = 0.
+        for i, (length, data_cycles) in self.frames.items():
+          if not (data_cycles >> self.cycle) & 1 or not any(i == s[0] and self.cycle & s[1] == s[2] for s in self.subs):
+            continue
+          if self.box_loss and (self.sent + self.dropped) % self.box_loss == 0:
+            self.dropped += 1
+            continue
+          self.sent += 1
+          cycle_us += fb.forward_time_us(length)
+          if self.link_loss and self.sent % self.link_loss == 0:
+            continue
+          self.rx_log.append((self.frame, i, self.cycle))
+          segments = 1 if length <= 64 else (length + 62) // 63
+          for seg in range(segments):
+            tag = fb.FWD_TAG_SINGLE if segments == 1 else fb.FWD_TAG_SEGMENTED
+            rx.append((fb.forward_id(fb.SRC_ECU, i, self.cycle, tag), bytes([seg << 4 | segments]) + bytes(31), BUS))
+        self.max_cycle_us = max(self.max_cycle_us, cycle_us)
+        self.cycle = (self.cycle + 1) % 64
+      self.monitor.update([(self.frame * 10 * MS + 1, rx)])
+      for address, dat, bus in self.session.update(self.frame, self.monitor):
+        assert bus == BUS
+        if address == fb.CANID_CMD and self.alive:
+          self._command(dat)
+      self.frame += 1
+    return self.session.recording
+
+
+class TestRecording(unittest.TestCase):
+  FEW = {14: (32, ALL_CYCLES), 28: (32, ALL_CYCLES)} | {i: (32, ALL_CYCLES) for i in range(100, 130)}
+  MANY = FEW | {i: (64, ALL_CYCLES) for i in range(200, 270)}
+
+  def test_off_by_default(self):
+    box = RecordingBox(self.FEW, record=False)
+    self.assertEqual(box.step(1500), fb.RecordingStatus())
+    self.assertEqual({i for _, i, _ in box.rx_log}, {14, 28})
+    self.assertEqual(box.commands, {fb.CMD_SUBSCRIBE})
+
+  def test_rate(self):
+    box = RecordingBox(self.FEW)
+    status = box.step(2000)
+    self.assertEqual((status.state, status.frames_found, status.frames_recorded), ("ok", 32, 32))
+    self.assertAlmostEqual(status.rate, 12.5, delta=0.7)
+    self.assertLess(status.lost, 0.02)
+    for i in self.FEW:
+      times = [f for f, j, _ in box.rx_log if j == i and f > 100]
+      self.assertLess(max(b - a for a, b in zip(times, times[1:], strict=False)), 40, i)  # also while it changes cycles
+
+  def test_every_part_of_every_frame(self):
+    # more frames than the box can follow, a frame that only has data in some cycles, a rare one and a long one
+    sparse, rare = fb.cycle_set(3, 1), 1 << 37
+    frames = self.MANY | {300: (32, sparse), 301: (32, rare), 302: (200, ALL_CYCLES), 303: (32, 0)}
+    box = RecordingBox(frames)
+    box.step(13000)
+    seen = {}
+    for _, i, cycle in box.rx_log:
+      seen[i] = seen.get(i, 0) | 1 << cycle
+    for i, (_, data_cycles) in frames.items():
+      self.assertEqual(seen.get(i, 0), data_cycles, i)
+    status = box.session.recording
+    self.assertEqual((status.state, status.frames_found), ("ok", 105))
+    self.assertLess(status.frames_recorded, 65)
+    self.assertLess(box.max_cycle_us, 3500)  # of a 5 ms cycle, or frames would pile up in the box
+
+  def test_control_frames_never_stop(self):
+    box = RecordingBox(self.MANY)
+    box.step(4000)
+    for i in (14, 28):
+      times = [f for f, j, cycle in box.rx_log if j == i and cycle % 4 == 0]
+      self.assertLessEqual(max(b - a for a, b in zip(times, times[1:], strict=False)), 2)
+
+  def test_read_only_commands(self):
+    box = RecordingBox(self.MANY)
+    box.step(2000)
+    self.assertEqual(box.commands, {fb.CMD_SUBSCRIBE, fb.CMD_GET_INVENTORY, fb.CMD_GET_STATUS})
+
+  def test_lost_frames_are_reported(self):
+    for loss in ("box_loss", "link_loss"):
+      with self.subTest(loss):
+        box = RecordingBox(self.FEW)
+        self.assertEqual(box.step(1000).state, "ok")
+        setattr(box, loss, 5)
+        status = box.step(1000)
+        self.assertEqual(status.state, "degraded")
+        self.assertAlmostEqual(status.lost, 0.2, delta=0.04)
+        setattr(box, loss, 0)
+        self.assertEqual(box.step(1000).state, "ok")
+
+  def test_failures_are_reported(self):
+    def no_box(box):
+      box.alive = False
+
+    def old_program(box):
+      box.supported = False
+
+    def no_flexray(box):
+      box.frames = {}
+
+    for fail in (no_box, old_program, no_flexray):
+      with self.subTest(fail.__name__):
+        box = RecordingBox(self.FEW)
+        fail(box)
+        self.assertEqual(box.step(900).state, "starting")
+        self.assertEqual(box.step(200).state, "failed")
+
+        box = RecordingBox(self.FEW)
+        self.assertEqual(box.step(1500).state, "ok")
+        fail(box)
+        status = box.step(1500)
+        self.assertEqual((status.state, status.frames_recorded), ("failed", 0))
+
+  def test_control_frames_without_recording_support(self):
+    box = RecordingBox(self.FEW)
+    box.supported = False
+    box.step(3000)
+    times = [f for f, i, _ in box.rx_log if i == 14]
+    self.assertLessEqual(max(b - a for a, b in zip(times, times[1:], strict=False)), 2)
+
+  def test_box_reboot(self):
+    box = RecordingBox(self.FEW)
+    box.step(1000)
+    box.subs, box.sent, box.dropped, box.counter = [], 0, 0, box.counter + 5
+    self.assertEqual(box.step(1000).state, "ok")
+    self.assertEqual(len({i for f, i, _ in box.rx_log if f > 1900}), 32)
+
+
 class TestProbe(unittest.TestCase):
   def _probe(self, frames):
     calls = []

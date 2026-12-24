@@ -41,6 +41,11 @@ fingerprinting, which sets `VolvoFlags.FLEXRAY_BOX` and `VOLVO_FLAG_FLEXRAY_BOX`
 
 - `FLEXRAY_RECORD_ONLY` in `values.py` keeps openpilot from engaging with the box, in openpilot and in the panda (safetyParam
   4). Set it to False once a recording confirms gas and cruise on the car.
+- While `FLEXRAY_RECORD_ONLY` is set, openpilot also asks the box for all other FlexRay frames over the CAN-FD link, each in 1
+  of 16 cycles (12.5 Hz). The box follows 64 entries, more frames take turns. The cycles change every few seconds, because a
+  frame can carry other signals in other cycles. pandad logs them like the USB data below, plus bus 7 while the box is in
+  bypass and doesn't know the side. openpilot logs the
+  frame count, rate and losses in its `flexrayRecording` message, and shows problems on screen.
 - With the box's USB port also connected to the comma, pandad logs all FlexRay data frames in the rlog: bus 5 = ECU side,
   bus 6 = vehicle side, address = frame ID, data = cycle count byte + payload. Payload bytes are one further than in
   `volvo_flexray.dbc` because of the cycle count.

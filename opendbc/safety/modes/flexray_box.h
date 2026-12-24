@@ -15,9 +15,12 @@
 // Forwarded frame ID: tag << 19 | source << 17 | frame_id << 6 | cycle
 #define FLEXRAY_BOX_FWD_TAG_SINGLE  1U
 #define FLEXRAY_BOX_SRC_INJECTED    2U
+#define FLEXRAY_BOX_CYCLE_MASK      0x3U
 
-// The only command allowed. The others make the box transmit on FlexRay, or change its relay, data rate or firmware
-#define FLEXRAY_BOX_CMD_SUBSCRIBE   0x05U
+// The only commands allowed: what to forward, and two queries. The others make the box transmit on FlexRay, or change its relay, data rate or firmware
+#define FLEXRAY_BOX_CMD_GET_STATUS     0x01U
+#define FLEXRAY_BOX_CMD_SUBSCRIBE      0x05U
+#define FLEXRAY_BOX_CMD_GET_INVENTORY  0x0BU
 
 // CRC-8/SAE-J1850: poly 0x1D, init 0xFF, xorout 0xFF, not reflected
 static uint8_t flexray_box_crc8(const uint8_t *dat, unsigned int len) {
@@ -46,14 +49,17 @@ static bool flexray_box_alive(void) {
          (safety_get_ts_elapsed(safety_ts, safety.flexray_box_heartbeat_ts) <= FLEXRAY_BOX_HEARTBEAT_MAX_AGE_US);
 }
 
-// A forwarded FlexRay frame as received on the bus, not the box's own injected copy
+// A forwarded FlexRay frame as received on the bus, not the box's own injected copy. Only every 4th cycle, the one the
+// comma routes: the other cycles are for the log, and a frame can carry other signals in them
 static bool flexray_box_is_frame(const CANPacket_t *msg, uint32_t frame_id, uint32_t len) {
   const uint32_t addr = msg->addr;
   return ((addr >> 19U) == FLEXRAY_BOX_FWD_TAG_SINGLE) && (((addr >> 17U) & 0x3U) != FLEXRAY_BOX_SRC_INJECTED) &&
-         (((addr >> 6U) & 0x7FFU) == frame_id) && (GET_LEN(msg) == len);
+         (((addr >> 6U) & 0x7FFU) == frame_id) && ((addr & FLEXRAY_BOX_CYCLE_MASK) == 0U) && (GET_LEN(msg) == len);
 }
 
 // CMD: [protocol version][cmd][seq][len][args...]
 static bool flexray_box_cmd_allowed(const CANPacket_t *msg) {
-  return ((msg->data[0] >> 4U) == FLEXRAY_BOX_PROTO_MAJOR) && (msg->data[1] == FLEXRAY_BOX_CMD_SUBSCRIBE);
+  const uint8_t cmd = msg->data[1];
+  return ((msg->data[0] >> 4U) == FLEXRAY_BOX_PROTO_MAJOR) &&
+         ((cmd == FLEXRAY_BOX_CMD_GET_STATUS) || (cmd == FLEXRAY_BOX_CMD_SUBSCRIBE) || (cmd == FLEXRAY_BOX_CMD_GET_INVENTORY));
 }

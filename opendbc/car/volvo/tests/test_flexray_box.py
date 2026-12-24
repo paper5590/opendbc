@@ -87,6 +87,9 @@ class TestVolvoFlexRayBox(unittest.TestCase):
       self.assertFalse(self.safety.get_controls_allowed())
       self.assertEqual(CS.cruiseState.enabled, cruise)
       self.assertTrue(CS.gasPressed and CS.leftBlinker)
+      self.assertEqual(self.CI.CS.flexray_recording.state, 'starting')
+    self._step(1000)  # this box doesn't answer commands
+    self.assertEqual(self.CI.CS.flexray_recording.state, 'failed')
 
   def test_record_only_needs_box(self):
     CP = get_params(CAR.VOLVO_XC40_RECHARGE, box=False, record_only=True)
@@ -135,6 +138,7 @@ class TestVolvoFlexRayBox(unittest.TestCase):
   def test_subscribes_disengaged(self):
     self._start()
     self._step()
+    self.assertEqual(self.CI.CS.flexray_recording.state, 'off')
     cmds = [dat for address, dat, _ in self.sends if address == fb.CANID_CMD]
     # frames 14 (cruise), 28 (gas) and 20 (blinkers), every 4th cycle
     self.assertEqual(cmds, [fb.build_cmd(fb.CMD_SUBSCRIBE, 1, bytes([2, 3, 14, 0, 3, 0, 28, 0, 3, 0, 20, 0, 3, 0]))])
@@ -144,6 +148,7 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     CI.update([(1, [])])
     _, sends = CI.apply(structs.CarControl().as_reader(), 0)
     self.assertFalse([s for s in sends if s[2] == 1])
+    self.assertEqual(CI.CS.flexray_recording.state, 'off')
 
 
 class TestVolvoFlexRayBoxDetection(unittest.TestCase):

@@ -44,7 +44,8 @@ class CarController(CarControllerBase):
     # LCA steering torque limit, the same value on both arms; see SteeringLimit
     self.steering_limit = SteeringLimit()
 
-    self.flexray_box_session = FlexRayBoxSession(FLEXRAY_BOX_CONFIG) if CP.flags & VolvoFlags.FLEXRAY_BOX else None
+    self.flexray_box_session = FlexRayBoxSession(FLEXRAY_BOX_CONFIG, record=bool(CP.flags & VolvoFlags.FLEXRAY_RECORD_ONLY)) \
+      if CP.flags & VolvoFlags.FLEXRAY_BOX else None
 
   def update(self, CC, CS, now_nanos):
     CS.CC_frame = self.frame
@@ -54,6 +55,7 @@ class CarController(CarControllerBase):
     # sent disengaged too: without it the box forwards no gas, cruise or blinkers
     if self.flexray_box_session is not None:
       can_sends.extend(self.flexray_box_session.update(self.frame, CS.flexray_box_monitor))
+      CS.flexray_recording = self.flexray_box_session.recording
 
     # Detect disengagement
     if not CC.latActive and self.last_lat_active:

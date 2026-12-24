@@ -309,7 +309,7 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
   """
   Volvo with the FlexRay box: bus 1 is the box's CAN-FD link, not the front_1 CAN. Gas and cruise come from
   forwarded FlexRay frames, which count only while the box's heartbeat and both frames are fresh.
-  Read only: the comma may send the host heartbeat and SUBSCRIBE, nothing that makes the box transmit on FlexRay.
+  Read only: the comma may send the host heartbeat, SUBSCRIBE and two queries, nothing that makes the box transmit on FlexRay.
   """
   PT_DBC = "volvo_flexray"
   GAS_PRESSED_THRESHOLD = 1.0  # percent
@@ -380,12 +380,12 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
     for (addr, bus), dat in self.FLEXRAY_TX.items():
       self.assertFalse(self._tx(common.make_msg(bus, addr, dat=dat[:8])))
 
-  def test_only_subscribe_allowed(self):
+  def test_only_read_commands_allowed(self):
     self.safety.set_controls_allowed(True)
     for cmd in range(0x100):
       for major in (fb.PROTO_MAJOR, fb.PROTO_MAJOR + 1):
         dat = bytes([major << 4]) + fb.build_cmd(cmd, 1, b"\x01")[1:]
-        self.assertEqual(cmd == fb.CMD_SUBSCRIBE and major == fb.PROTO_MAJOR,
+        self.assertEqual(cmd in (fb.CMD_SUBSCRIBE, fb.CMD_GET_INVENTORY, fb.CMD_GET_STATUS) and major == fb.PROTO_MAJOR,
                          self._tx(common.make_msg(VOLVO_PT_BUS, fb.CANID_CMD, dat=dat)), f"{cmd=:#x} {major=}")
 
   def test_no_flexray_injection(self):
@@ -464,9 +464,9 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
     self._rx(self._pcm_status_msg(True))
     self.assertFalse(self.safety.get_controls_allowed())
 
-  def test_every_source_and_cycle(self):
+  def test_every_source_and_routed_cycle(self):
     for source in fb.GENUINE_SOURCES:
-      for cycle in (0, 4, 63):
+      for cycle in (0, 4, 60):
         with self.subTest(source=source, cycle=cycle):
           self._reset()
           self._prime()
@@ -476,7 +476,8 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
           self.assertTrue(self.safety.get_controls_allowed())
 
   def test_other_frames_ignored(self):
-    for kwargs in ({"source": fb.SRC_INJECTED}, {"tag": fb.FWD_TAG_SEGMENTED}, {"tag": 0}, {"frame_id": 15}, {"length": 24}, {"bus": 0}, {"bus": 2}):
+    for kwargs in ({"source": fb.SRC_INJECTED}, {"tag": fb.FWD_TAG_SEGMENTED}, {"tag": 0}, {"frame_id": 15}, {"length": 24},
+                   {"cycle": 1}, {"cycle": 2}, {"cycle": 63}, {"bus": 0}, {"bus": 2}):
       with self.subTest(**kwargs):
         self._rx(self._pcm_status_msg(True, **kwargs))
         self.assertFalse(self.safety.get_controls_allowed())

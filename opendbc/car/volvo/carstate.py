@@ -1,7 +1,7 @@
 from opendbc.car import structs, Bus
 from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.flexray_box import FlexRayBoxMonitor
+from opendbc.car.flexray_box import FlexRayBoxMonitor, RecordingStatus
 from opendbc.car.volvo.values import DBC, FLEXRAY_BOX_CONFIG, CarControllerParams, VolvoFlags, VolvoSPAPlatformConfig, CAR
 from opendbc.car.interfaces import CarStateBase
 
@@ -25,6 +25,7 @@ class CarState(CarStateBase):
     super().__init__(CP)
     self.is_spa = isinstance(CAR(CP.carFingerprint).config, VolvoSPAPlatformConfig)
     self.flexray_box_monitor = FlexRayBoxMonitor(FLEXRAY_BOX_CONFIG.bus) if CP.flags & VolvoFlags.FLEXRAY_BOX else None
+    self.flexray_recording = RecordingStatus("starting" if CP.flags & VolvoFlags.FLEXRAY_RECORD_ONLY else "off")
     self.flexray_frame_age = dict.fromkeys(FLEXRAY_FRAMES, FLEXRAY_FRAME_MAX_AGE + 1)
     self.cruise_enabled_prev = False
     self.cruise_last_disabled_frame = 0
