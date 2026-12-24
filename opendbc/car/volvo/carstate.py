@@ -25,7 +25,7 @@ class CarState(CarStateBase):
     super().__init__(CP)
     self.is_spa = isinstance(CAR(CP.carFingerprint).config, VolvoSPAPlatformConfig)
     self.flexray_box_monitor = FlexRayBoxMonitor(FLEXRAY_BOX_CONFIG.bus) if CP.flags & VolvoFlags.FLEXRAY_BOX else None
-    self.flexray_recording = RecordingStatus("starting" if CP.flags & VolvoFlags.FLEXRAY_RECORD_ONLY else "off")
+    self.flexray_recording = RecordingStatus("starting" if CP.flags & VolvoFlags.FLEXRAY_BOX else "off")
     self.flexray_frame_age = dict.fromkeys(FLEXRAY_FRAMES, FLEXRAY_FRAME_MAX_AGE + 1)
     self.cruise_enabled_prev = False
     self.cruise_last_disabled_frame = 0

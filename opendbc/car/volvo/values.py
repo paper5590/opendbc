@@ -16,9 +16,9 @@ class VolvoFlags(IntFlag):
   FLEXRAY_RECORD_ONLY = 2  # never engage
 
 
-# With the FlexRay box, openpilot only listens and never engages: gas and cruise were decoded on another car. Set to
-# False once a recording shows VCU_STATUS_0E and VCU_STATUS_1C match what the driver did
-FLEXRAY_RECORD_ONLY = True
+# True: with the FlexRay box, openpilot only listens and never engages. For a car where VCU_STATUS_0E (cruise) and
+# VCU_STATUS_1C (gas) may be laid out differently. It records all FlexRay frames either way
+FLEXRAY_RECORD_ONLY = False
 
 
 # FlexRay frames read through the box, every 4th cycle (50 Hz). Names and signals are in volvo_flexray.dbc

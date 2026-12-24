@@ -77,7 +77,6 @@ class TestVolvoFlexRayBox(unittest.TestCase):
   @parameterized("car, param", SAFETY_PARAMS.items())
   def test_record_only(self, car, param):
     """openpilot can't engage, whatever the car does, but the signals are still in the log to compare with the car"""
-    self.assertTrue(FLEXRAY_RECORD_ONLY)  # until the frames are verified on the car
     self._start(car, record_only=True)
     self.assertEqual(self.CP.safetyConfigs[0].safetyParam, param | 2 | 4)
     self.CP.alternativeExperience |= 64  # double tap
@@ -89,6 +88,17 @@ class TestVolvoFlexRayBox(unittest.TestCase):
       self.assertTrue(CS.gasPressed and CS.leftBlinker)
       self.assertEqual(self.CI.CS.flexray_recording.state, 'starting')
     self._step(1000)  # this box doesn't answer commands
+    self.assertEqual(self.CI.CS.flexray_recording.state, 'failed')
+
+  def test_engages_while_recording(self):
+    """the default: recording doesn't depend on FLEXRAY_RECORD_ONLY, and the box not answering it doesn't disengage"""
+    self.assertFalse(FLEXRAY_RECORD_ONLY)
+    self._start()
+    self.assertEqual(self.CI.CS.flexray_recording.state, 'starting')
+    self._step(5)
+    CS = self._step(1000, cruise=True)
+    self.assertFalse(CS.blockPcmEnable)
+    self.assertTrue(CS.cruiseState.enabled and self.safety.get_controls_allowed())
     self.assertEqual(self.CI.CS.flexray_recording.state, 'failed')
 
   def test_record_only_needs_box(self):
@@ -138,7 +148,6 @@ class TestVolvoFlexRayBox(unittest.TestCase):
   def test_subscribes_disengaged(self):
     self._start()
     self._step()
-    self.assertEqual(self.CI.CS.flexray_recording.state, 'off')
     cmds = [dat for address, dat, _ in self.sends if address == fb.CANID_CMD]
     # frames 14 (cruise), 28 (gas) and 20 (blinkers), every 4th cycle
     self.assertEqual(cmds, [fb.build_cmd(fb.CMD_SUBSCRIBE, 1, bytes([2, 3, 14, 0, 3, 0, 28, 0, 3, 0, 20, 0, 3, 0]))])

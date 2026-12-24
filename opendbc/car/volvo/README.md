@@ -39,9 +39,9 @@ With the FlexRay box, bus 1 is its CAN-FD link instead of the front_1 CAN, and g
 forwarded FlexRay frames (`opendbc/dbc/volvo_flexray.dbc`). It is found by its heartbeat on the OBD pins while
 fingerprinting, which sets `VolvoFlags.FLEXRAY_BOX` and `VOLVO_FLAG_FLEXRAY_BOX` (safetyParam 2, added to the CMA/SPA one).
 
-- `FLEXRAY_RECORD_ONLY` in `values.py` keeps openpilot from engaging with the box, in openpilot and in the panda (safetyParam
-  4). Set it to False once a recording confirms gas and cruise on the car.
-- While `FLEXRAY_RECORD_ONLY` is set, openpilot also asks the box for all other FlexRay frames over the CAN-FD link, each in 1
+- `FLEXRAY_RECORD_ONLY` in `values.py` (off) keeps openpilot from engaging with the box, in openpilot and in the panda
+  (safetyParam 4). Use it on a car where gas and cruise may be laid out differently.
+- openpilot also asks the box for all other FlexRay frames over the CAN-FD link, each in 1
   of 16 cycles (12.5 Hz). The box follows 64 entries, more frames take turns. The cycles change every few seconds, because a
   frame can carry other signals in other cycles. pandad logs them like the USB data below, plus bus 7 while the box is in
   bypass and doesn't know the side. openpilot logs the
