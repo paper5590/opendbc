@@ -79,8 +79,8 @@ class CarController(CarControllerBase):
       limit = self.steering_limit.update(lat_active, CS.out.steeringTorque)
 
       # While the driver overrides, only lean slightly from the wheel toward the plan: a target far from the wheel
-      # doubled the driver's effort in a lane change.
-      apply_angle = self.steering_limit.aim(apply_angle, CS.out.steeringAngleDeg)
+      # doubled the driver's effort in a lane change. When they let go, return to the plan gradually.
+      apply_angle = self.steering_limit.aim(apply_angle, CS.out.steeringAngleDeg, CS.out.vEgo)
       if not CC.latActive:
         apply_angle = CS.out.steeringAngleDeg
 

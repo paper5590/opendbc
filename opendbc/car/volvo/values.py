@@ -29,14 +29,30 @@ class CarControllerParams:
   # While the driver steers: a light pull toward openpilot's path that fades the harder they push, so a gentle
   # push still feels openpilot's line and a firm one gets it out of the way (no sustained counter-torque).
   # limit = OVERRIDE - FADE_SLOPE * (filtered |torque| - ENTER), between OVERRIDE_MIN and OVERRIDE, the same on both arms.
-  LCA_LIMIT_OVERRIDE = 30         # at the override threshold (60 still felt like counter-torque on the road)
+  LCA_LIMIT_OVERRIDE = 45         # at the override threshold (60 still felt like counter-torque on the road, 30 like no pull at all)
   LCA_LIMIT_OVERRIDE_MIN = 10     # never 0 while active: left lane changes with the limit at 0 took ~1.5x the force of openpilot off
-  LCA_OVERRIDE_FADE_SLOPE = 6     # limit counts less per unit of driver torque above ENTER: at the minimum from |torque| ~7.3
+  LCA_OVERRIDE_FADE_SLOPE = 10.5     # limit counts less per unit of driver torque above ENTER: at the minimum from |torque| ~7.3
+  LCA_OVERRIDE_HELP_DEG = 1.0     # a push toward a plan at least this far away isn't a fight: the light pull doesn't fade
   LCA_OVERRIDE_LP_ALPHA = 0.1     # ~100 ms filter on |torque| for the fade: lets go quickly, still smooths hand jitter
   # Driver steering = |steeringTorque| above ENTER; it ends as soon as it drops below EXIT.
   LCA_OVERRIDE_ENTER = 4   # gentle lane changes (driver torque 2-5) count as steering sooner; resting hands rarely reach 4
   LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
   LCA_OVERRIDE_LEAN_DEG = 1.0     # while the driver steers, aim this far from the wheel toward openpilot's plan; a far target felt stiff
+  LCA_OVERRIDE_LEAN_FULL = 30     # limit from which it leans fully, less below
+  # After an override the target returns to the plan gradually, as on the Ford. At once, a relaxed hand while holding the car
+  # to one side of its lane got pulled ~2 deg to the centre and pushed back: a tap every second.
+  LCA_RETURN_SPEEDS = [8., 22.]   # m/s
+  LCA_RETURN_RATE = [12., 3.]     # deg/s, or RETURN_GAIN of the distance left if that's more
+  LCA_RETURN_ACCEL = [40., 10.]   # deg/s^2
+  LCA_RETURN_GAIN = 2.            # 1/s
+  LCA_RETURN_DONE = 0.3           # deg
+  LCA_RETURN_RESIST = 1.5         # driver torque against the return where it starts slowing down, stopped at CLIMB_PAUSE
+  # Meanwhile the strength follows the hand: it climbs slower the more the driver still pushes against the return, and
+  # settles at the light pull (LIMIT_OVERRIDE) from EASE_FROM on. Climbing against a hand that only eased off for a moment gave ~1 tap/s
+  LCA_RETURN_CLIMB_FREE = 0.5     # driver torque below which the strength climbs at the full UP_RATE
+  LCA_RETURN_EASE_FROM = 1.5      # it doesn't climb past the light pull any more, and fades back to it above
+  LCA_RETURN_EASE_FULL = 3        # it fades at EASE_RATE
+  LCA_RETURN_EASE_RATE = 800      # counts/s
   LCA_CLIMB_PAUSE = 3      # after an override, the strength doesn't climb against a hand still pushing this hard (it gave taps)
   LCA_LIMIT_DOWN_RATE = 2500      # counts/s: full to light in ~0.2 s when the driver takes over
   LCA_LIMIT_UP_RATE = 230         # counts/s: steady climb as soon as the driver lets go, 30 -> 145 in 0.5 s, full in ~2.5 s
