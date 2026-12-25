@@ -27,7 +27,7 @@ class TestSteeringLimit(unittest.TestCase):
     self.assertTrue(all(x == P.LCA_LIMIT_MAX for x in run(self.sl, P.LCA_OVERRIDE_ENTER, 300)))
 
   def test_driver_takes_over_fast(self):
-    out = run(self.sl, -9, 25)  # driver steers left
+    out = run(self.sl, 9, 25)  # driver steers left
     self.assertLessEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
 
   def test_gentle_push_keeps_light_pull_firm_push_fades(self):
@@ -48,7 +48,7 @@ class TestSteeringLimit(unittest.TestCase):
       left, right = SteeringLimit(), SteeringLimit()
       run(left, 0, ENGAGE_FRAMES)
       run(right, 0, ENGAGE_FRAMES)
-      self.assertEqual(run(left, -t, 300), run(right, t, 300))
+      self.assertEqual(run(left, t, 300), run(right, -t, 300))
 
   def test_light_steering_keeps_override(self):
     # torque between EXIT and ENTER after an override: the driver is still steering, stay light
@@ -85,8 +85,8 @@ class TestSteeringLimit(unittest.TestCase):
     run(self.sl, 7, 50)
     self.sl.aim(3.0, 0.0, V)
     run(self.sl, 0, 50)
-    self.sl.aim(3.0, 0.0, V)                 # the plan is to the left, positive torque pushes right
-    out = run(self.sl, 3.8, 60)
+    self.sl.aim(3.0, 0.0, V)                 # the plan is to the left, negative torque pushes right
+    out = run(self.sl, -3.8, 60)
     self.assertLess(out[-1], out[0] - 30)
     self.assertGreaterEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
     self.assertTrue(all(a - b <= P.LCA_RETURN_EASE_RATE * 0.01 + 1e-6 for a, b in zip(out[:-1], out[1:], strict=True)))
@@ -96,7 +96,7 @@ class TestSteeringLimit(unittest.TestCase):
     self.sl.aim(3.0, 0.0, V)
     reached = run(self.sl, 0, 50)[-1]
     self.sl.aim(3.0, 0.0, V)
-    self.assertGreaterEqual(min(run(self.sl, -3.8, 60)), reached)
+    self.assertGreaterEqual(min(run(self.sl, 3.8, 60)), reached)
 
   def test_steady_hand_on_the_line_stays_strong(self):
     # the wheel is where openpilot wants it: a hand pushing 3 resists nothing, the strength must not fade
@@ -143,7 +143,7 @@ class TestSteeringLimit(unittest.TestCase):
   def test_resisting_stops_the_target(self):
     self._release()
     self._return(20)
-    held = self._return(60, torque=3.5)
+    held = self._return(60, torque=-3.5)
     self.assertLess(held[-1] - held[30], 0.01)
 
   def test_target_never_holds_the_wheel_back(self):
@@ -154,8 +154,8 @@ class TestSteeringLimit(unittest.TestCase):
 
   def test_no_jump_when_driver_takes_over_again(self):
     self._release()
-    before = self._return(20) + self._return(40, torque=3.9)
-    self.sl.update(True, 5)
+    before = self._return(20) + self._return(40, torque=-3.9)
+    self.sl.update(True, -5)
     self.assertLess(abs(self.sl.aim(3.0, 0.0, V) - before[-1]), 0.25)
 
   def test_leans_slightly_toward_plan_while_driver_steers(self):
@@ -175,7 +175,7 @@ class TestSteeringLimit(unittest.TestCase):
     for t, n in ((6, 100), (0, 1), (torque, frames)):
       out = []
       for _ in range(n):
-        out.append(sl.update(True, t))
+        out.append(sl.update(True, -t))
         sl.aim(3.0, 0.0, V)
     return out
 
@@ -192,7 +192,7 @@ class TestSteeringLimit(unittest.TestCase):
       run(sl, 0, ENGAGE_FRAMES)
       for t, n in ((push, 100), (1, 3), (3, 100)):
         for _ in range(n):
-          sl.update(True, t)
+          sl.update(True, -t)
           sl.aim(3.0, 0.0, V)
       self.assertFalse(sl.override)
       self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE, sl.limit, delta=1)
@@ -205,10 +205,10 @@ class TestSteeringLimit(unittest.TestCase):
         sl.update(True, torque)
         sl.aim(plan, 0.0, V)
       return sl.limit
-    for side in (1, -1):  # positive torque is to the right, positive angles are to the left
-      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE, settled(-9 * side, 3.0 * side), delta=1)     # toward it
-      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, settled(9 * side, 3.0 * side), delta=1)  # away: out of the way
-      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, settled(-9 * side, 0.2 * side), delta=1) # nearly there
+    for side in (1, -1):  # positive torque and angles are to the left
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE, settled(9 * side, 3.0 * side), delta=1)     # toward it
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, settled(-9 * side, 3.0 * side), delta=1)  # away: out of the way
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, settled(9 * side, 0.2 * side), delta=1) # nearly there
 
   def test_no_tap_when_the_hand_eases_off_for_a_moment(self):
     sl = SteeringLimit()
@@ -218,7 +218,7 @@ class TestSteeringLimit(unittest.TestCase):
     for _ in range(5):
       for t, n in ((1, 40), (3, 30), (5, 30)):
         for _ in range(n):
-          out.append(sl.update(True, t))
+          out.append(sl.update(True, -t))
           sl.aim(3.0, 0.0, V)
     self.assertLess(max(out), 80)
     self.assertLess(max(x - y for x, y in zip(out[:-15], out[15:], strict=True)), 50)

@@ -15,12 +15,15 @@ MID = CANPacker('volvo_mid_1')
 SAFETY_PARAMS = {CAR.VOLVO_XC40_RECHARGE: 0, CAR.VOLVO_S60_RECHARGE: 1, CAR.POLESTAR_2: 1}
 
 
-def get_params(car, box=True, record_only=False):
+def get_params(car, box=True, record_only=False, blinkers=True):
   fingerprint = gen_empty_fingerprint()
   if box:
     fingerprint[1][fb.CANID_HEARTBEAT] = fb.HEARTBEAT_LEN
   with mock.patch('opendbc.car.volvo.interface.FLEXRAY_RECORD_ONLY', record_only):
-    return interfaces[car].get_params(car, fingerprint, [], False, False, False)
+    CP = interfaces[car].get_params(car, fingerprint, [], False, False, False)
+  if blinkers:
+    CP.alternativeExperience |= 256  # the VolvoFlexrayBlinkers setting
+  return CP
 
 
 def forwarded(name, values, source=fb.SRC_ECU):
@@ -123,6 +126,13 @@ class TestVolvoFlexRayBox(unittest.TestCase):
       CS = self._step(blinker=blinker)
       self.assertEqual((CS.leftBlinker, CS.rightBlinker), tuple(map(bool, blinker)))
 
+  def test_blinkers_are_opt_in(self):
+    CI = interfaces[CAR.VOLVO_XC40_RECHARGE](get_params(CAR.VOLVO_XC40_RECHARGE, blinkers=False))
+    for i in range(20):
+      heartbeat = (fb.CANID_HEARTBEAT, fb.build_heartbeat(i), 1)
+      CS = CI.update([(1 + i * 10_000_000, [heartbeat, forwarded('SWM', {'LEFT_SIGNAL_ACTIVE': 1, 'RIGHT_SIGNAL_ACTIVE': 0})])])
+      self.assertFalse(CS.leftBlinker or CS.rightBlinker)
+
   @parameterized("lost, timeout", [('gas', 26), ('cruise', 26), ('heartbeat', 252)])
   def test_lost_frames(self, lost, timeout):
     self._start()
@@ -158,6 +168,17 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     _, sends = CI.apply(structs.CarControl().as_reader(), 0)
     self.assertFalse([s for s in sends if s[2] == 1])
     self.assertEqual(CI.CS.flexray_recording.state, 'off')
+
+
+class TestVolvoDriverTorque(unittest.TestCase):
+  def test_positive_is_left(self):
+    """like openpilot expects: it starts a lane change on a push toward the blinker's side"""
+    for raw in (9, -9):  # the car's signal is positive to the left too
+      CI = interfaces[CAR.VOLVO_XC40_RECHARGE](get_params(CAR.VOLVO_XC40_RECHARGE, box=False))
+      for i in range(2):  # the parser only follows a message from the first read on
+        CS = CI.update([(1 + i * 10_000_000, [MID.make_can_msg('DRIVER_INPUT', 2, {'STEERING_DRIVER_INPUT': raw})])])
+      self.assertEqual(CS.steeringTorque, raw)
+      self.assertTrue(CS.steeringPressed)
 
 
 class TestVolvoFlexRayBoxDetection(unittest.TestCase):

@@ -45,8 +45,8 @@ class SteeringLimit:
       return self.limit
 
     drv = abs(driver_torque)
-    # positive torque is to the right, positive angles are to the left. With the wheel on the plan there is nothing to resist
-    self.resisting = driver_torque * self.side > 0 and abs(self.side) > P.LCA_RETURN_DONE
+    # positive torque and angles are to the left. With the wheel on the plan there is nothing to resist
+    self.resisting = driver_torque * self.side < 0 and abs(self.side) > P.LCA_RETURN_DONE
     self.drv_filt += P.LCA_OVERRIDE_LP_ALPHA * (drv - self.drv_filt)
     if drv > P.LCA_OVERRIDE_ENTER:
       self.override = True
@@ -62,7 +62,7 @@ class SteeringLimit:
     if self.override:
       fade = P.LCA_OVERRIDE_FADE_SLOPE * max(0.0, self.drv_filt - P.LCA_OVERRIDE_ENTER)
       target = max(P.LCA_LIMIT_OVERRIDE_MIN, P.LCA_LIMIT_OVERRIDE - fade)
-      if driver_torque * self.side < 0:
+      if driver_torque * self.side > 0:
         # the driver steers back to the plan themselves: keep the light pull, blending out as the wheel gets there
         target = float(np.interp(abs(self.side), [P.LCA_RETURN_DONE, P.LCA_OVERRIDE_HELP_DEG], [target, P.LCA_LIMIT_OVERRIDE]))
     else:

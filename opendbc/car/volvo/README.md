@@ -49,6 +49,8 @@ fingerprinting, which sets `VolvoFlags.FLEXRAY_BOX` and `VOLVO_FLAG_FLEXRAY_BOX`
 - With the box's USB port also connected to the comma, pandad logs all FlexRay data frames in the rlog: bus 5 = ECU side,
   bus 6 = vehicle side, address = frame ID, data = cycle count byte + payload. Payload bytes are one further than in
   `volvo_flexray.dbc` because of the cycle count.
+- Blinkers are opt-in, with the `VolvoFlexrayBlinkers` setting (bit 8 of `alternativeExperience`): they turn on openpilot's
+  lane changes, and there is no blind spot signal yet. The FlexRay frames are logged either way.
 - Read only: the panda lets through the host heartbeat and SUBSCRIBE, no other box command and no FlexRay payload.
 - No engaging without a fresh heartbeat (2.5 s), cruise frame and gas frame (250 ms). `volvo.h` and `carstate.py` must agree.
 - pandad connects bus 1 to the OBD pins and enables CAN-FD (`flexray_box_link.h`), so the panda firmware needs no fork,
