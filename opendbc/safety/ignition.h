@@ -25,6 +25,16 @@ static uint8_t prev_counter_tesla = IGNITION_NO_COUNTER;
 static uint8_t prev_counter_vw_meb = IGNITION_NO_COUNTER;
 static uint8_t prev_counter_psa[3] = {IGNITION_NO_COUNTER, IGNITION_NO_COUNTER, IGNITION_NO_COUNTER};
 
+// Volvo: the last power state from 0x150 (VOLVO_POWER_UNKNOWN before the first frame), and whether the power steering
+// is on (0x16), as in comfort mode kept on with nobody in the seat, which 0x150 reports as only awake
+#define VOLVO_POWER_UNKNOWN 0xFFU
+#define VOLVO_POWER_AWAKE 1U
+#define VOLVO_POWER_ON 3U
+#define VOLVO_ACTIVE_MAX_AGE 10U  // 0x150 frames (1 s) without a 0x16 frame before the steering counts as off
+static uint8_t volvo_power = VOLVO_POWER_UNKNOWN;
+static bool volvo_active = false;
+static uint8_t volvo_active_age = 0U;
+
 void ignition_can_reset(void) {
   ignition_can = false;
   ignition_can_cnt = 0U;
@@ -34,6 +44,13 @@ void ignition_can_reset(void) {
   for (int i = 0; i < 3; i++) {
     prev_counter_psa[i] = IGNITION_NO_COUNTER;
   }
+  volvo_power = VOLVO_POWER_UNKNOWN;
+  volvo_active = false;
+  volvo_active_age = 0U;
+}
+
+static bool volvo_ignition(void) {
+  return (volvo_power == VOLVO_POWER_ON) || ((volvo_power == VOLVO_POWER_AWAKE) && volvo_active);
 }
 
 void ignition_can_hook(const CANPacket_t *msg) {
@@ -110,9 +127,27 @@ void ignition_can_hook(const CANPacket_t *msg) {
                              ((msg->data[1] | msg->data[2] | msg->data[3] | msg->data[4] |
                                msg->data[5] | msg->data[6] | msg->data[7]) == 0U);
     if (volvo_frame) {
-      ignition_can = ((b0 >> 4U) & 0x3U) == 0x3U;
+      volvo_power = (b0 >> 4U) & 0x3U;
+      if (volvo_active_age < VOLVO_ACTIVE_MAX_AGE) {
+        volvo_active_age++;
+      } else {
+        volvo_active = false;
+      }
+      ignition_can = volvo_ignition();
       ignition_can_cnt = 0U;
     }
+  }
+
+  // Volvo: the power steering module's 0x16 byte 2 bit 0 is 1 while it's on, 0 while the car is only awake. In comfort
+  // mode kept on with the key (lock, unlock, brake and hazard button) the car is on, power steering too, but 0x150
+  // says awake, as with a diagnostic interface and the car off. Read only once 0x150 said the car is awake or on,
+  // since other cars use 0x16 too. On bus 0 or 2: onroad the relay opens, and 0x16 is then only on bus 2
+  const bool volvo_steering_msg = msg_matches(msg, 0x16U, 0U, 8U) || msg_matches(msg, 0x16U, 2U, 8U);
+  if (volvo_steering_msg && ((volvo_power == VOLVO_POWER_AWAKE) || (volvo_power == VOLVO_POWER_ON))) {
+    volvo_active = (msg->data[2] & 0x1U) != 0U;
+    volvo_active_age = 0U;
+    ignition_can = volvo_ignition();
+    ignition_can_cnt = 0U;
   }
 }
 

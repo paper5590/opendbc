@@ -556,5 +556,83 @@ class TestVolvoIgnition(common.CanIgnitionSafetyTest):
         self.assertTrue(self._ignition(common.make_msg(0, 0x150, dat=dat), read=False))
 
 
+class TestVolvoIgnitionComfortMode(common.SafetyTestBase):
+  """
+  In comfort mode kept on with the key (lock, unlock, brake and hazard button) and nobody in the seat, the car is on
+  (power steering too) but 0x150 says awake (1), as with a diagnostic interface and the car off. The power steering
+  module's 0x16 byte 2 bit 0 tells them apart: 1 while it's on, 0 while the car is only awake. Read only after a Volvo
+  0x150 frame, since other cars use 0x16 too. Frames from the car.
+  """
+  AWAKE = common.make_msg(0, 0x150, dat=bytes([0x94]) + b"\x00" * 7)
+  ON = common.make_msg(0, 0x150, dat=bytes([0xB4]) + b"\x00" * 7)
+  ASLEEP = common.make_msg(0, 0x150, dat=bytes([0xCC]) + b"\x00" * 7)
+  STEERING_ON = common.make_msg(0, 0x16, dat=bytes.fromhex("8019f99a98ff5fac"))   # comfort mode, nobody in the seat
+  STEERING_OFF = common.make_msg(0, 0x16, dat=bytes.fromhex("8070c09a98ffeeac"))  # diagnostic interface, car off
+  SAFETY_MODEL = CarParams.SafetyModel.volvo
+
+  def _ignition(self, msg, read: bool) -> bool:
+    self.safety.ignition_can_cnt = 1234
+    self.safety.ignition_can_hook(msg)
+    self.assertEqual(read, self.safety.ignition_can_cnt == 0, "msg read" if read else "msg ignored")
+    return self.safety.get_ignition_can()
+
+  def test_comfort_mode_is_on(self):
+    self.assertFalse(self._ignition(self.AWAKE, read=True))
+    self.assertTrue(self._ignition(self.STEERING_ON, read=True))
+    self.assertTrue(self._ignition(self.AWAKE, read=True))
+
+  def test_diagnostic_interface_stays_off(self):
+    self.assertFalse(self._ignition(self.AWAKE, read=True))
+    self.assertFalse(self._ignition(self.STEERING_OFF, read=True))
+    self.assertFalse(self._ignition(self.AWAKE, read=True))
+
+  def test_comfort_mode_ends(self):
+    self._ignition(self.AWAKE, read=True)
+    self._ignition(self.STEERING_ON, read=True)
+    self.assertFalse(self._ignition(self.STEERING_OFF, read=True))
+
+  def test_on_stays_on_while_switching_off(self):
+    self._ignition(self.ON, read=True)
+    self.assertTrue(self._ignition(self.STEERING_OFF, read=True))
+    self.assertFalse(self._ignition(self.ASLEEP, read=True))
+
+  def test_asleep_ignores_steering(self):
+    self._ignition(self.ASLEEP, read=True)
+    self.assertFalse(self._ignition(self.STEERING_ON, read=False))
+
+  def test_steering_ignored_before_a_volvo_0x150(self):
+    self.assertFalse(self._ignition(self.STEERING_ON, read=False))
+    self.assertFalse(self._ignition(self.AWAKE, read=True))
+
+  def test_steering_read_on_the_party_bus(self):
+    # onroad the relay opens, and the power steering module's 0x16 is then only on bus 2
+    self._ignition(self.AWAKE, read=True)
+    self.assertTrue(self._ignition(common.make_msg(2, 0x16, dat=bytes.fromhex("8019f99a98ff5fac")), read=True))
+    self.assertTrue(self._ignition(self.AWAKE, read=True))
+    self.assertFalse(self._ignition(common.make_msg(2, 0x16, dat=bytes.fromhex("8070c09a98ffeeac")), read=True))
+
+  def test_steering_on_bus_1_ignored(self):
+    self._ignition(self.AWAKE, read=True)
+    self.assertFalse(self._ignition(common.make_msg(1, 0x16, dat=bytes.fromhex("8019f99a98ff5fac")), read=False))
+
+  def test_0x80_no_longer_read(self):
+    self._ignition(self.AWAKE, read=True)
+    self.assertFalse(self._ignition(common.make_msg(0, 0x80, dat=bytes.fromhex("462b000001153008")), read=False))
+
+  def test_steering_on_expires_without_0x16(self):
+    # 0x16 comes 5 times per 0x150; if it stops for a second, the awake car counts as off again
+    self._ignition(self.AWAKE, read=True)
+    self._ignition(self.STEERING_ON, read=True)
+    results = [self._ignition(self.AWAKE, read=True) for _ in range(12)]
+    self.assertTrue(results[0])
+    self.assertFalse(results[-1])
+
+  def test_reset_forgets(self):
+    self._ignition(self.AWAKE, read=True)
+    self._ignition(self.STEERING_ON, read=True)
+    self.safety.init_tests()
+    self.assertFalse(self._ignition(self.STEERING_ON, read=False))
+
+
 if __name__ == "__main__":
   unittest.main()
