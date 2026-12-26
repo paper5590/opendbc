@@ -21,6 +21,7 @@ BO_ 14 VCU_STATUS_0E: 32 XXX
 BO_ 30 LIGHTS: 32 XXX
  SG_ LEFT_SIGNAL_LAMP : 32|1@0+ (1,0) [0|1] "" XXX
  SG_ RIGHT_SIGNAL_LAMP : 33|1@0+ (1,0) [0|1] "" XXX
+ SG_ MAXIMUM_LIGHTS : 135|2@0+ (1,0) [0|3] "" XXX
 
 BO_ 35 IMU: 32 XXX
  SG_ LAT_ACCEL : 23|15@0- (0.0085,0) [-139|139] "m/s^2" XXX
@@ -73,3 +74,5 @@ CM_ SG_ 10 FRONT_OUTER_LEFT "Thomas' PARKING_SENSOR_4";
 CM_ SG_ 10 REAR_INNER_LEFT "Thomas' PARKING_SENSOR_3";
 CM_ SG_ 10 REAR_INNER_RIGHT "Thomas' PARKING_SENSOR_2";
 CM_ SG_ 10 REAR_OUTER_LEFT "Thomas' PARKING_SENSOR_1";
+CM_ SG_ 30 MAXIMUM_LIGHTS "High beam (maximum lights) on: 1 off, 2 on. Followed the stalk off, on, off in all even cycles on 2026-12-26, parked. VCU1's frame 33 bits 10-14 changed with it too (01110 off, 10001 on). The automatic high beam switch showed nowhere while parked";
+VAL_ 30 MAXIMUM_LIGHTS 1 "off" 2 "on";
