@@ -3,10 +3,14 @@ CM_ "Volvo CMA/SPA FlexRay frames, as forwarded by the FlexRay box on bus 1. Add
 BO_ 10 ASDM: 32 XXX
  SG_ PARKING_SENSORS_ACTIVE : 65|1@0+ (1,0) [0|1] "" XXX
  SG_ PARKING_SENSOR_WARNING : 69|1@0+ (1,0) [0|1] "" XXX
- SG_ PARKING_SENSOR_4 : 105|10@0- (-1,0) [-511|512] "cm" XXX
- SG_ PARKING_SENSOR_3 : 169|10@0- (-1,0) [-511|512] "cm" XXX
- SG_ PARKING_SENSOR_2 : 185|10@0- (-1,0) [-511|512] "cm" XXX
- SG_ PARKING_SENSOR_1 : 201|10@0- (-1,0) [-511|512] "cm" XXX
+ SG_ FRONT_INNER_LEFT : 73|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ FRONT_INNER_RIGHT : 89|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ FRONT_OUTER_LEFT : 105|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ FRONT_OUTER_RIGHT : 121|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ REAR_INNER_LEFT : 169|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ REAR_INNER_RIGHT : 185|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ REAR_OUTER_LEFT : 201|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ REAR_OUTER_RIGHT : 217|10@0- (-1,0) [0|1023] "cm" XXX
 
 BO_ 14 VCU_STATUS_0E: 32 XXX
  SG_ BRAKE_PRESSED : 7|2@0+ (1,0) [0|3] "" XXX
@@ -62,10 +66,10 @@ CM_ SG_ 35 VERT_ACCEL "Approximate, includes gravity. r=0.76";
 CM_ SG_ 35 ROLL_RATE "Sign not checked. r=0.93";
 CM_ SG_ 35 YAW_RATE "Positive = turning left. r=1.00";
 CM_ SG_ 35 YAW_RATE_2 "A second copy of YAW_RATE";
-CM_ BO_ 10 "Parking sensor signals from Thomas' StarPilot DBC. On the XC40 they are in cycles 1 and 5 of every 8 (odd), vehicle side; the even cycles carry other data. Checked on one short test on 2026-12-26: closer reads smaller at both ends, so the distance in cm is likely but not proven.";
+CM_ BO_ 10 "Parking sensors, vehicle side, in cycles 1 and 5 of every 8 (odd); the even cycles carry other data. Started from Thomas' StarPilot DBC (4 of these 8). Each sensor is the distance in cm, 0 when off or nothing seen. Checked against the infotainment screen on 2026-12-26: about 30 cm shows red, 40-50 orange, 75 yellow. The screen shows them left to right as OUTER_LEFT, INNER_LEFT, INNER_RIGHT, OUTER_RIGHT.";
 CM_ SG_ 10 PARKING_SENSORS_ACTIVE "1 in Drive and Reverse, 0 in Park";
 CM_ SG_ 10 PARKING_SENSOR_WARNING "1 while reversing toward an obstacle, then 0";
-CM_ SG_ 10 PARKING_SENSOR_4 "Front. Probably the distance in cm: 31 at the continuous beep, 42 after backing off a bit. 0 when off";
-CM_ SG_ 10 PARKING_SENSOR_3 "Rear. Probably the distance in cm: 61, then 47 after backing toward things. 0 when off";
-CM_ SG_ 10 PARKING_SENSOR_2 "Rear. Probably the distance in cm: 49, then 34 after backing toward things. 0 when off";
-CM_ SG_ 10 PARKING_SENSOR_1 "Stayed 0 in the test";
+CM_ SG_ 10 FRONT_OUTER_LEFT "Thomas' PARKING_SENSOR_4";
+CM_ SG_ 10 REAR_INNER_LEFT "Thomas' PARKING_SENSOR_3";
+CM_ SG_ 10 REAR_INNER_RIGHT "Thomas' PARKING_SENSOR_2";
+CM_ SG_ 10 REAR_OUTER_LEFT "Thomas' PARKING_SENSOR_1";
