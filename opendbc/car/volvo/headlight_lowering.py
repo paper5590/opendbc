@@ -2,8 +2,8 @@
 
 VCU1 sends the body tilt it gets from the height sensors in FlexRay frame 59 (bits 36-47, higher = nose up), and the
 headlight levelling follows it. The box replaces frame 59 on its way to the rest of the car with the same frame and the
-tilt raised by OFFSET, so the levelling aims the low beam lower: on an XC40, +200 lowered it about 0.5 deg, +400 about
-1 deg, which is as far as it goes.
+tilt raised by OFFSET, so the levelling aims the low beam lower. Measured on an XC40 with the camera and a laser meter
+(about +-25%): +100 about 0.55 deg, +250 about 1.7 deg, +400 about 2.6 deg. Low beams normally point about 1 deg down.
 
 Frame 59 is sent in every 5 ms cycle. The box replaces a frame with a payload built from the genuine frame of the same
 channel before it, one channel per cycle % 4, so each payload has 20 ms to arrive. The counter goes up about once in 2
@@ -21,7 +21,7 @@ TRIGGER = 58          # the slot before it: the box arms a replacement at its en
 PHASES = 4
 PAYLOAD_ID_BASE = 0x700
 COUNTER_STEP = 2
-OFFSET = 250          # tilt counts. One person in the back seat is about +9
+OFFSET = 100          # tilt counts, about 0.55 deg lower, like a first step on a manual levelling wheel. One person in the back seat is about +9
 MAX_OFFSET = 400      # what the panda allows
 
 SOURCE_MASK_FR1 = 0x08   # the ECU side, VCU1

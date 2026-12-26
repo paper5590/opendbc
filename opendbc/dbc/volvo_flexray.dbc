@@ -51,7 +51,7 @@ CM_ SG_ 20 LEFT_SIGNAL_ACTIVE "Steady for the whole indication";
 CM_ SG_ 20 RIGHT_SIGNAL_ACTIVE "Steady for the whole indication";
 
 CM_ BO_ 59 "From VCU1 (ECU side of the box), every 5 ms cycle: the body pitch it gets from the height sensors, which the headlight levelling follows. FlexRay frame 14 carries the same value (bits 36-47, signed, about 2014 lower). The car's IMU is FlexRay frame 35 from SRS in odd cycles, copied to CAN 0x90, 0x92 and 0x97 (volvo_mid_1.dbc).";
-CM_ SG_ 59 BODY_TILT "Higher = nose up. One person in the back seat is about +9; hard braking about -60, full throttle about +100. Raising it by 200 lowered the low beam about 0.5 deg as the windscreen camera saw it on a door about 2 m away (more at the lamp), and it stops lowering at about +400 (see opendbc/car/volvo/headlight_lowering.py).";
+CM_ SG_ 59 BODY_TILT "Higher = nose up. One person in the back seat is about +9; hard braking about -60, full throttle about +100. Raising it lowers the low beam: about 0.55 deg at +100, 1.7 deg at +250, 2.6 deg at +400 (camera and laser meter, about +-25%) (see opendbc/car/volvo/headlight_lowering.py).";
 CM_ SG_ 59 CHECKSUM "CRC-8, polynomial 0x1D, over bytes 5 and 4, XOR a value per counter: see headlight_lowering.py";
 CM_ SG_ 59 COUNTER "0 to 14, about once per 2 cycles";
 CM_ BO_ 19 "From Thomas' StarPilot DBC, which has SPEED as 21 bits from bit 116; on the XC40 the top 3 bits are always 5 and the lower 18 are the speed. ELEVATION and the rest not checked. Every cycle, vehicle side.";
