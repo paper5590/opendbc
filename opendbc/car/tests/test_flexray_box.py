@@ -11,6 +11,16 @@ class TestProtocol(unittest.TestCase):
   def test_crc8_check_value(self):
     self.assertEqual(fb.crc8_j1850(b"123456789"), 0x4B)
 
+  def test_heartbeat_data_rate(self):
+    hb = fb.parse_heartbeat(fb.build_heartbeat(3, data_rate=fb.DATA_RATE_5M))
+    assert hb is not None
+    self.assertEqual((hb.counter, hb.data_rate), (3, fb.DATA_RATE_5M))
+    self.assertEqual(fb.parse_heartbeat(fb.build_heartbeat()).data_rate, fb.DATA_RATE_2M)
+
+  def test_forward_time_faster_at_5m(self):
+    self.assertLess(fb.forward_time_us(32, fb.DATA_RATE_5M), fb.forward_time_us(32))
+    self.assertEqual(fb.forward_time_us(32), fb.forward_time_us(32, fb.DATA_RATE_2M))
+
   def test_heartbeat(self):
     good = fb.build_heartbeat(5, forward_all=True)
     hb = fb.parse_heartbeat(good)
@@ -44,9 +54,10 @@ class TestProtocol(unittest.TestCase):
 
 class Box:
   """The box's side of the link, as far as the session depends on it"""
-  def __init__(self, setup=()):
-    self.monitor, self.session = fb.FlexRayBoxMonitor(BUS), fb.FlexRayBoxSession(CONFIG, setup=setup)
+  def __init__(self, setup=(), config=CONFIG):
+    self.monitor, self.session = fb.FlexRayBoxMonitor(BUS), fb.FlexRayBoxSession(config, setup=setup)
     self.frame, self.counter = 0, 0
+    self.rate, self.switches = fb.DATA_RATE_2M, True  # the box switches its link rate when asked
     self.alive, self.forwarding, self.forward_all = True, True, False
     self.ack_status: int | None = fb.ACK_OK
     self.replies = []
@@ -57,7 +68,7 @@ class Box:
     for _ in range(n):
       rx, self.replies = self.replies, []
       if self.alive and self.frame % 10 == 0:
-        rx.append((fb.CANID_HEARTBEAT, fb.build_heartbeat(self.counter, forward_all=self.forward_all), BUS))
+        rx.append((fb.CANID_HEARTBEAT, fb.build_heartbeat(self.counter, forward_all=self.forward_all, data_rate=self.rate), BUS))
         self.counter += 1
       if self.alive and self.forwarding:
         rx.append((fb.forward_id(fb.SRC_ECU, 14, 0), bytes(32), BUS))
@@ -72,6 +83,8 @@ class Box:
           self.last_cmd = dat
           if self.alive and self.ack_status is not None:
             self.replies.append((fb.CANID_CMD_ACK, bytes([dat[1], dat[2], self.ack_status]), BUS))
+            if dat[1] == fb.CMD_SET_DATA_RATE and self.ack_status == fb.ACK_OK and self.switches:
+              self.rate = dat[4]
       self.frame += 1
     return cmds
 
@@ -180,6 +193,44 @@ class TestSetup(unittest.TestCase):
     box.ack_status = fb.ACK_OK
     box.step(300)
     self.assertTrue(box.session.ready)
+
+
+CONFIG_5M = fb.FlexRayBoxConfig(BUS, CONFIG.routes, data_rate=fb.DATA_RATE_5M)
+
+
+class TestDataRate(unittest.TestCase):
+  def test_stays_at_2m_by_default(self):
+    self.assertNotIn(fb.CMD_SET_DATA_RATE, [c for _, c in Box().step(1000)])
+
+  def test_asks_for_5m_once_set_up(self):
+    box = Box(SETUP, config=CONFIG_5M)
+    cmds = box.step(1000)
+    self.assertEqual([c for _, c in cmds], [fb.CMD_SUBSCRIBE, fb.CMD_CHANNEL_CONFIGURE, fb.CMD_INJECTOR_ENABLE, fb.CMD_SET_DATA_RATE])
+    self.assertEqual(box.last_cmd[4], fb.DATA_RATE_5M)
+    self.assertEqual(box.rate, fb.DATA_RATE_5M)
+
+  def test_no_command_while_the_panda_follows(self):
+    box = Box(config=CONFIG_5M)
+    cmds = box.step(10)
+    rate_frame = next(f for f, c in cmds if c == fb.CMD_SET_DATA_RATE)
+    box.forwarding = False  # makes the session want to subscribe again
+    later = box.step(300)
+    self.assertGreaterEqual(later[0][0] - rate_frame, fb.RATE_SETTLE)
+
+  def test_retries_when_the_box_falls_back_at_most_3_times(self):
+    box = Box(config=CONFIG_5M)
+    box.switches = False  # it acks, but stays at 2M (e.g. no BRS frame from the panda)
+    frames = [f for f, c in box.step(15000) if c == fb.CMD_SET_DATA_RATE]
+    self.assertEqual(len(frames), fb.RATE_MAX_ATTEMPTS)
+    self.assertTrue(all(b - a >= fb.RATE_RETRY_BACKOFF for a, b in zip(frames, frames[1:], strict=False)))
+
+  def test_asks_again_after_a_box_reboot(self):
+    box = Box(config=CONFIG_5M)
+    box.step(500)
+    self.assertEqual(box.rate, fb.DATA_RATE_5M)
+    box.counter, box.rate = 9, fb.DATA_RATE_2M  # reboot: back at 2M
+    self.assertIn(fb.CMD_SET_DATA_RATE, [c for _, c in box.step(500)])
+    self.assertEqual(box.rate, fb.DATA_RATE_5M)
 
 
 class TestWatch(unittest.TestCase):

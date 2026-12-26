@@ -3,7 +3,7 @@ from enum import IntFlag
 
 from opendbc.car.structs import CarParams
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms
-from opendbc.car.flexray_box import FlexRayBoxConfig, FlexRayRoute
+from opendbc.car.flexray_box import DATA_RATE_5M, FlexRayBoxConfig, FlexRayRoute
 from opendbc.car.lateral import AngleSteeringLimits
 from opendbc.car.docs_definitions import CarDocs, CarHarness, CarParts
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
@@ -26,7 +26,7 @@ FLEXRAY_BOX_CONFIG = FlexRayBoxConfig(bus=1, routes=(
   FlexRayRoute(14, cycle_mask=0x3),  # VCU_STATUS_0E: cruise
   FlexRayRoute(28, cycle_mask=0x3),  # VCU_STATUS_1C: gas
   FlexRayRoute(20, cycle_mask=0x3),  # SWM: blinkers
-))
+), data_rate=DATA_RATE_5M)  # the link at 5 Mbit/s: 2.5 times as much fits, for recording
 
 
 class CarControllerParams:

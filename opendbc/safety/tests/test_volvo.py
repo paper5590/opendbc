@@ -382,12 +382,19 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
       self.assertFalse(self._tx(common.make_msg(bus, addr, dat=dat[:8])))
 
   def test_only_read_commands_allowed(self):
+    # and the link rate, 2 or 5 Mbit/s: it doesn't touch FlexRay
     self.safety.set_controls_allowed(True)
     for cmd in range(0x100):
       for major in (fb.PROTO_MAJOR, fb.PROTO_MAJOR + 1):
         dat = bytes([major << 4]) + fb.build_cmd(cmd, 1, b"\x01")[1:]
-        self.assertEqual(cmd in (fb.CMD_SUBSCRIBE, fb.CMD_GET_INVENTORY, fb.CMD_GET_STATUS) and major == fb.PROTO_MAJOR,
+        allowed = (fb.CMD_SUBSCRIBE, fb.CMD_GET_INVENTORY, fb.CMD_GET_STATUS, fb.CMD_SET_DATA_RATE)
+        self.assertEqual(cmd in allowed and major == fb.PROTO_MAJOR,
                          self._tx(common.make_msg(VOLVO_PT_BUS, fb.CANID_CMD, dat=dat)), f"{cmd=:#x} {major=}")
+
+  def test_data_rate_codes(self):
+    for code, ok in ((fb.DATA_RATE_2M, True), (fb.DATA_RATE_5M, True), (2, False), (0xFF, False)):
+      self.assertEqual(ok, self._tx(common.make_msg(VOLVO_PT_BUS, fb.CANID_CMD, dat=fb.build_cmd(fb.CMD_SET_DATA_RATE, 1, bytes([code])))), code)
+    self.assertFalse(self._tx(common.make_msg(VOLVO_PT_BUS, fb.CANID_CMD, dat=fb.build_cmd(fb.CMD_SET_DATA_RATE, 1, b""))))
 
   def test_no_flexray_injection(self):
     # injection payloads go out on the 11-bit FlexRay frame ID
@@ -431,9 +438,10 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
       bad[i] ^= 0x01
       self.assertFalse(cmd(fb.CMD_CHANNEL_CONFIGURE, bytes(bad)), f"byte {i}")
     self.assertFalse(cmd(fb.CMD_CHANNEL_CONFIGURE, good[:-1]))
-    # the others still: relay, data rate, reboot, firmware
+    # the others still: relay, reboot, firmware
     for c in range(0x100):
-      if c not in (fb.CMD_SUBSCRIBE, fb.CMD_GET_INVENTORY, fb.CMD_GET_STATUS, fb.CMD_INJECTOR_ENABLE, fb.CMD_CHANNEL_CONFIGURE):
+      if c not in (fb.CMD_SUBSCRIBE, fb.CMD_GET_INVENTORY, fb.CMD_GET_STATUS, fb.CMD_INJECTOR_ENABLE, fb.CMD_CHANNEL_CONFIGURE,
+                   fb.CMD_SET_DATA_RATE):
         self.assertFalse(cmd(c, b"\x01"), f"{c=:#x}")
 
   def test_lowering_payload_limits(self):

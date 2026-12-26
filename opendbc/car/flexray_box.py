@@ -37,7 +37,10 @@ CMD_GET_STATUS = 0x01
 CMD_INJECTOR_ENABLE = 0x02
 CMD_CHANNEL_CONFIGURE = 0x03
 CMD_SUBSCRIBE = 0x05
+CMD_SET_DATA_RATE = 0x08
 CMD_GET_INVENTORY = 0x0B
+DATA_RATE_2M = 0  # the box's boot rate and the panda default
+DATA_RATE_5M = 1
 ACK_OK = 0
 SUB_MODE_REPLACE = 2
 SUB_MODE_APPEND = 3
@@ -61,6 +64,9 @@ PROBE_TIMEOUT = 0.3                   # s, the box beats at 10 Hz until it hears
 HOST_HEARTBEAT_STEP = 10
 CMD_ACK_TIMEOUT = 20
 CMD_RETRY_BACKOFF = 100
+RATE_SETTLE = 50           # no command for 0.5 s after a SET_DATA_RATE ACK while pandad switches the panda
+RATE_RETRY_BACKOFF = 3000  # 30 s before asking again after the box fell back
+RATE_MAX_ATTEMPTS = 3      # per box session (until it reboots)
 RECORD_ROUND = 300     # how long to stay with a selection of frames
 RECORD_TIMEOUT = 1000  # nothing recorded for this long is a failure
 
@@ -83,18 +89,19 @@ def crc8_j1850(data: bytes) -> int:
 class Heartbeat:
   counter: int
   forward_all: bool
+  data_rate: int = DATA_RATE_2M  # the link's data phase: DATA_RATE_2M or DATA_RATE_5M
 
 
 def parse_heartbeat(data: bytes) -> Heartbeat | None:
   """None unless it is from a box that speaks this protocol: exact length, valid CRC, same major version"""
   if len(data) != HEARTBEAT_LEN or crc8_j1850(data[:7]) != data[7] or (data[0] >> 4) != PROTO_MAJOR:
     return None
-  return Heartbeat(counter=data[6] & 0xF, forward_all=bool(data[5] & 0x40))
+  return Heartbeat(counter=data[6] & 0xF, forward_all=bool(data[5] & 0x40), data_rate=data[6] >> 4)
 
 
-def build_heartbeat(counter: int = 0, *, forward_all: bool = False, proto_major: int = PROTO_MAJOR) -> bytes:
+def build_heartbeat(counter: int = 0, *, forward_all: bool = False, proto_major: int = PROTO_MAJOR, data_rate: int = DATA_RATE_2M) -> bytes:
   """The box's encoder, for tests"""
-  dat = bytes([(proto_major << 4) | PROTO_MINOR, 0, 1, 0, 1, 0x8D | (forward_all << 6), counter & 0xF])
+  dat = bytes([(proto_major << 4) | PROTO_MINOR, 0, 1, 0, 1, 0x8D | (forward_all << 6), (counter & 0xF) | (data_rate << 4)])
   return dat + bytes([crc8_j1850(dat)])
 
 
@@ -120,10 +127,11 @@ def cycle_set(mask: int, base: int) -> int:
   return sum(1 << c for c in range(64) if c & mask == base)
 
 
-def forward_time_us(length: int) -> float:
-  """Roughly how long forwarding a frame takes on the link: 500 kbit/s arbitration, 2 Mbit/s data with stuff bits"""
+def forward_time_us(length: int, data_rate: int = DATA_RATE_2M) -> float:
+  """Roughly how long forwarding a frame takes on the link: 500 kbit/s arbitration, then the data at 2 or 5 Mbit/s with stuff bits"""
   segments = 1 if length <= 64 else (length + 62) // 63
-  return max(110. * segments + 4.5 * length, 200.)
+  per_byte = 4.5 if data_rate == DATA_RATE_2M else 1.8
+  return max(110. * segments + per_byte * length, 200. if data_rate == DATA_RATE_2M else 140.)
 
 
 def parse_inventory(data: bytes) -> list[tuple[int, int, int]]:
@@ -166,6 +174,7 @@ def subscribe_args(routes: tuple[FlexRayRoute, ...], mode: int = SUB_MODE_REPLAC
 class FlexRayBoxConfig:
   bus: int
   routes: tuple[FlexRayRoute, ...]
+  data_rate: int = DATA_RATE_2M  # asked for once set up; pandad (flexray_box_rate.h) switches the panda along
 
   def __post_init__(self):
     if len(self.routes) > SUB_MAX_ENTRIES:
@@ -224,10 +233,10 @@ class RecordingPlan:
     self.round = 0
     self.last_round: dict[tuple[int, int | None], int] = {}  # (frame ID, phase or None for any) -> round
 
-  def next(self, frames: dict[int, tuple[int, int]]) -> tuple[FlexRayRoute, ...]:
-    """frames: frame ID -> (payload length, data cycles)"""
+  def next(self, frames: dict[int, tuple[int, int]], data_rate: int = DATA_RATE_2M) -> tuple[FlexRayRoute, ...]:
+    """frames: frame ID -> (payload length, data cycles); data_rate: the link's, more fits at 5 Mbit/s"""
     self.round += 1
-    load_us = [sum(forward_time_us(frames[r.frame_id][0]) for r in self.routes if r.frame_id in frames and phase & r.cycle_mask == r.cycle_base)
+    load_us = [sum(forward_time_us(frames[r.frame_id][0], data_rate) for r in self.routes if r.frame_id in frames and phase & r.cycle_mask == r.cycle_base)
                for phase in range(self.PHASES)]
     entries: list[FlexRayRoute] = []
     # longest waiting first, then long frames, which are the hardest to fit
@@ -236,7 +245,7 @@ class RecordingPlan:
       for r in self.routes:  # already received in these
         if r.frame_id == frame_id:
           cycles &= ~cycle_set(r.cycle_mask, r.cycle_base)
-      cost_us = forward_time_us(length)
+      cost_us = forward_time_us(length, data_rate)
       phases = [p for p in range(self.PHASES) if cycles & cycle_set(self.PHASES - 1, p) and load_us[p] + cost_us <= MAX_CYCLE_LOAD_US]
       if len(phases) > 0:
         phase = min(phases, key=lambda p: (self.last_round.get((frame_id, p), 0), load_us[p]))
@@ -315,12 +324,18 @@ class FlexRayBoxSession:
   there are, subscribe to a selection, and compare what the box sent with what arrived.
 
   setup: commands to send after each SUBSCRIBE, e.g. to configure injection channels; ready once they were all acked,
-  until the box resets or a command fails."""
+  until the box resets or a command fails.
+
+  With config.data_rate above the box's, it then asks the box for it with SET_DATA_RATE. The box ACKs at the old rate and
+  switches; pandad sees the ACK and switches the panda (flexray_box_rate.h). If that fails the box falls back to 2 Mbit/s by
+  itself: asked again after RATE_RETRY_BACKOFF, at most RATE_MAX_ATTEMPTS times until the box reboots."""
 
   def __init__(self, config: FlexRayBoxConfig, record: bool = False, setup: tuple[tuple[int, bytes], ...] = ()):
     self.config = config
     self.setup = setup
     self.ready = False
+    self.rate_attempts = 0
+    self.rate_retry_frame = 0
     self.recording = RecordingStatus("starting" if record else "off")
     self.plan = RecordingPlan(config.routes) if record else None
     self.recorded_frame = 0  # when a round last recorded something
@@ -345,14 +360,25 @@ class FlexRayBoxSession:
     """Ends when it has to start over. A failed command starts it over too"""
     yield CMD_SUBSCRIBE, self.config.subscribe_args()
     self.subscribed = True
-    for command in self.setup:
+    for command in self.setup:  # noqa: UP028 not yield from: each command's ACK is sent in, which a tuple iterator can't take
       yield command
     self.ready = True
     while self._forwarding(monitor):
+      if self._want_data_rate(monitor):
+        yield CMD_SET_DATA_RATE, bytes([self.config.data_rate])
+        self.rate_attempts += 1
+        self.rate_retry_frame = self.frame + RATE_RETRY_BACKOFF
+        self.retry_frame = self.frame + RATE_SETTLE
+        yield None
       if self.plan is not None:
         yield from self._record_round(monitor, self.plan)
       else:
         yield None
+
+  def _want_data_rate(self, monitor: FlexRayBoxMonitor) -> bool:
+    hb = monitor.heartbeat
+    return (hb is not None and hb.data_rate < self.config.data_rate and self.rate_attempts < RATE_MAX_ATTEMPTS and
+            self.frame >= self.rate_retry_frame)
 
   def _record_round(self, monitor: FlexRayBoxMonitor, plan: RecordingPlan) -> Step:
     self.inventory = {}
@@ -367,7 +393,7 @@ class FlexRayBoxSession:
     found = {frame_id: frame for frame_id, frame in self.inventory.items() if frame[1] != 0}
 
     # the routes come first in the message that replaces the list, so they never stop
-    routes = self.config.routes + plan.next(found)
+    routes = self.config.routes + plan.next(found, monitor.heartbeat.data_rate if monitor.heartbeat is not None else DATA_RATE_2M)
     for i in range(0, len(routes), SUB_MAX_ENTRIES):
       yield CMD_SUBSCRIBE, subscribe_args(routes[i:i + SUB_MAX_ENTRIES], SUB_MODE_REPLACE if i == 0 else SUB_MODE_APPEND)
 
@@ -412,6 +438,9 @@ class FlexRayBoxSession:
       self._set_recording(RecordingStatus("failed"))
 
     if not monitor.present or monitor.resets != self.resets_seen:
+      if monitor.resets != self.resets_seen:  # it rebooted, back at 2 Mbit/s
+        self.rate_attempts = 0
+        self.rate_retry_frame = 0
       self.resets_seen = monitor.resets
       self._restart()
     if not monitor.present:

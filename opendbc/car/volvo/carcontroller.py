@@ -53,7 +53,7 @@ class CarController(CarControllerBase):
     config, setup = FLEXRAY_BOX_CONFIG, ()
     self.headlight_lowering = bool(self.CP.alternativeExperience & headlight_lowering.ALT_EXP)
     if self.headlight_lowering:
-      config = FlexRayBoxConfig(config.bus, config.routes + (headlight_lowering.ROUTE,))
+      config = FlexRayBoxConfig(config.bus, config.routes + (headlight_lowering.ROUTE,), config.data_rate)
       setup = headlight_lowering.SETUP_COMMANDS
       monitor.watch.add(headlight_lowering.TARGET)
     self.flexray_box_session = FlexRayBoxSession(config, record=True, setup=setup)

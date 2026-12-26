@@ -19,10 +19,13 @@
 #define FLEXRAY_BOX_SRC_INJECTED    2U
 #define FLEXRAY_BOX_CYCLE_MASK      0x3U
 
-// The only commands allowed: what to forward, and two queries. The others make the box transmit on FlexRay, or change its relay, data rate or firmware
+// The only commands allowed: what to forward, two queries, and the link rate (2 or 5 Mbit/s). The others make the box transmit on
+// FlexRay, or change its relay or firmware
 #define FLEXRAY_BOX_CMD_GET_STATUS     0x01U
 #define FLEXRAY_BOX_CMD_SUBSCRIBE      0x05U
 #define FLEXRAY_BOX_CMD_GET_INVENTORY  0x0BU
+#define FLEXRAY_BOX_CMD_SET_DATA_RATE  0x08U
+#define FLEXRAY_BOX_DATA_RATE_MAX      1U  // 5 Mbit/s
 // injection, which a car port allows only for its own frames: see VolvoHeadlightLowering in volvo.h
 #define FLEXRAY_BOX_CMD_INJECTOR_ENABLE    0x02U
 #define FLEXRAY_BOX_CMD_CHANNEL_CONFIGURE  0x03U
@@ -65,6 +68,7 @@ static bool flexray_box_is_frame(const CANPacket_t *msg, uint32_t frame_id, uint
 // CMD: [protocol version][cmd][seq][len][args...]
 static bool flexray_box_cmd_allowed(const CANPacket_t *msg) {
   const uint8_t cmd = msg->data[1];
+  const bool data_rate = (cmd == FLEXRAY_BOX_CMD_SET_DATA_RATE) && (msg->data[3] >= 1U) && (msg->data[4] <= FLEXRAY_BOX_DATA_RATE_MAX);
   return ((msg->data[0] >> 4U) == FLEXRAY_BOX_PROTO_MAJOR) &&
-         ((cmd == FLEXRAY_BOX_CMD_GET_STATUS) || (cmd == FLEXRAY_BOX_CMD_SUBSCRIBE) || (cmd == FLEXRAY_BOX_CMD_GET_INVENTORY));
+         ((cmd == FLEXRAY_BOX_CMD_GET_STATUS) || (cmd == FLEXRAY_BOX_CMD_SUBSCRIBE) || (cmd == FLEXRAY_BOX_CMD_GET_INVENTORY) || data_rate);
 }
