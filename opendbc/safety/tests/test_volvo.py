@@ -448,33 +448,33 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
     self._lowering()
     self._rx(self._genuine59(1960))
     for phase in range(hl.PHASES):
-      self.assertTrue(self._tx(self._payload(1960 + hl.OFFSET, phase)))
+      self.assertTrue(self._tx(self._payload(1960 + max(hl.LEVELS), phase)))
     for offset in (0, hl.MAX_OFFSET):
       self.assertTrue(self._tx(self._payload(1960 + offset)))
     for offset in (-1, hl.MAX_OFFSET + 1):
       self.assertFalse(self._tx(self._payload(1960 + offset)), offset)
-    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET, phase=hl.PHASES)))
-    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET, bus=0)))
-    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET, length=32)))
+    self.assertFalse(self._tx(self._payload(1960 + max(hl.LEVELS), phase=hl.PHASES)))
+    self.assertFalse(self._tx(self._payload(1960 + max(hl.LEVELS), bus=0)))
+    self.assertFalse(self._tx(self._payload(1960 + max(hl.LEVELS), length=32)))
 
   def test_lowering_payload_needs_a_fresh_genuine_frame(self):
     self._lowering()
-    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET)))
+    self.assertFalse(self._tx(self._payload(1960 + max(hl.LEVELS))))
     for source in (fb.SRC_VEHICLE, fb.SRC_INJECTED, fb.SRC_BYPASS):
       self._rx(self._genuine59(1960, source=source))
-    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET)))
+    self.assertFalse(self._tx(self._payload(1960 + max(hl.LEVELS))))
     self.safety.set_timer(1_000_000)
     self._rx(self._genuine59(1960))
-    self.assertTrue(self._tx(self._payload(1960 + hl.OFFSET)))
+    self.assertTrue(self._tx(self._payload(1960 + max(hl.LEVELS))))
     self.safety.set_timer(1_000_000 + 100_001)
-    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET)))
+    self.assertFalse(self._tx(self._payload(1960 + max(hl.LEVELS))))
 
   def test_lowering_follows_the_latest_genuine_tilt(self):
     self._lowering()
     self._rx(self._genuine59(1960))
     self._rx(self._genuine59(1600))
-    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET)))
-    self.assertTrue(self._tx(self._payload(1600 + hl.OFFSET)))
+    self.assertFalse(self._tx(self._payload(1960 + max(hl.LEVELS))))
+    self.assertTrue(self._tx(self._payload(1600 + max(hl.LEVELS))))
 
   def test_no_flexray_without_flag(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.volvo, self.SAFETY_PARAM & ~VOLVO_FLAG_FLEXRAY_BOX)
