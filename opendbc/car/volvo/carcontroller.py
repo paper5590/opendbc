@@ -2,12 +2,13 @@ import numpy as np
 
 from opendbc.can.packer import CANPacker
 from opendbc.car import Bus
-from opendbc.car.flexray_box import FlexRayBoxSession
+from opendbc.car.flexray_box import FlexRayBoxConfig, FlexRayBoxSession
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.volvo.live_testing import LiveTestingManager
 from opendbc.car.volvo.volvocan import create_lca_message, create_pscm_message, create_lca_3_message, create_lca_2_message, create_lca_4_message, create_lca_5_message, create_lca_6_message, create_lca_7_message, create_speed_message, create_speed_2_message, create_speed_3_message, create_0x1a_message, create_gear_position_message, create_egsm_message, create_pscm_related_message
 from opendbc.car.volvo.values import CarControllerParams, FLEXRAY_BOX_CONFIG, VolvoFlags
 from opendbc.car.volvo.steering_limit import SteeringLimit
+from opendbc.car.volvo import headlight_lowering
 
 
 class CarController(CarControllerBase):
@@ -44,7 +45,18 @@ class CarController(CarControllerBase):
     # LCA steering torque limit, the same value on both arms; see SteeringLimit
     self.steering_limit = SteeringLimit()
 
-    self.flexray_box_session = FlexRayBoxSession(FLEXRAY_BOX_CONFIG, record=True) if CP.flags & VolvoFlags.FLEXRAY_BOX else None
+    # made on the first update: openpilot sets the alternativeExperience settings after this
+    self.flexray_box_session: FlexRayBoxSession | None = None
+    self.headlight_lowering = False
+
+  def _start_flexray_box(self, monitor) -> None:
+    config, setup = FLEXRAY_BOX_CONFIG, ()
+    self.headlight_lowering = bool(self.CP.alternativeExperience & headlight_lowering.ALT_EXP)
+    if self.headlight_lowering:
+      config = FlexRayBoxConfig(config.bus, config.routes + (headlight_lowering.ROUTE,))
+      setup = headlight_lowering.SETUP_COMMANDS
+      monitor.watch.add(headlight_lowering.TARGET)
+    self.flexray_box_session = FlexRayBoxSession(config, record=True, setup=setup)
 
   def update(self, CC, CS, now_nanos):
     CS.CC_frame = self.frame
@@ -52,9 +64,14 @@ class CarController(CarControllerBase):
     actuators = CC.actuators
 
     # sent disengaged too: without it the box forwards no gas, cruise or blinkers
-    if self.flexray_box_session is not None:
+    if self.CP.flags & VolvoFlags.FLEXRAY_BOX:
+      if self.flexray_box_session is None:
+        self._start_flexray_box(CS.flexray_box_monitor)
+      assert self.flexray_box_session is not None
       can_sends.extend(self.flexray_box_session.update(self.frame, CS.flexray_box_monitor))
       CS.flexray_recording = self.flexray_box_session.recording
+      if self.headlight_lowering and self.flexray_box_session.ready:
+        can_sends.extend(headlight_lowering.payloads(CS.flexray_box_monitor.watched, FLEXRAY_BOX_CONFIG.bus))
 
     # Detect disengagement
     if not CC.latActive and self.last_lat_active:

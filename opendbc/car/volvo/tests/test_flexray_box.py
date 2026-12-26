@@ -6,6 +6,7 @@ from opendbc.car import Bus, car_helpers, gen_empty_fingerprint, structs
 from opendbc.car import flexray_box as fb
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.can_definitions import CanData
+from opendbc.car.volvo import headlight_lowering as hl
 from opendbc.car.volvo.values import CAR, FLEXRAY_RECORD_ONLY, VolvoFlags
 from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.testing import parameterized
@@ -26,6 +27,13 @@ def get_params(car, box=True, record_only=False, blinkers=True):
   return CP
 
 
+def frame59(tilt, counter):
+  frame = bytearray(bytes.fromhex("0000470000000000"))
+  frame[4], frame[5] = (counter << 4) | (tilt >> 8), tilt & 0xFF
+  frame[3] = hl.crc8_1d((frame[5], frame[4])) ^ hl.CRC_XOR[counter]
+  return bytes(frame)
+
+
 def forwarded(name, values, source=fb.SRC_ECU):
   addr, dat, bus = FLEXRAY.make_can_msg(name, 1, values)
   return fb.forward_id(source, addr, 4), dat, bus
@@ -39,6 +47,9 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     self.safety.set_safety_hooks(self.CP.safetyConfigs[0].safetyModel.raw, self.CP.safetyConfigs[0].safetyParam)
     self.safety.init_tests()
     self.frame = 0
+    self.box_acks = False  # answer commands like the box
+    self.acks: list = []
+    self.tilt59: int | None = None  # forward VCU1's frame 59 with this tilt, in both cycles of each control frame
 
   def _step(self, n=1, heartbeat=True, cruise=False, gas=0., blinker=(0, 0)):
     """n control frames of car, openpilot and panda together. None = the frame is missing"""
@@ -52,6 +63,11 @@ class TestVolvoFlexRayBox(unittest.TestCase):
         msgs.append(forwarded('VCU_STATUS_0E', {'CRUISE_ENABLED': int(cruise)}))
       if blinker is not None:
         msgs.append(forwarded('SWM', {'LEFT_SIGNAL_ACTIVE': blinker[0], 'RIGHT_SIGNAL_ACTIVE': blinker[1]}, fb.SRC_VEHICLE))
+      msgs += self.acks
+      self.acks = []
+      if self.tilt59 is not None:
+        for cycle in (2 * self.frame % 64, (2 * self.frame + 1) % 64):
+          msgs.append((fb.forward_id(fb.SRC_ECU, hl.TARGET, cycle), frame59(self.tilt59, self.frame % 15) + bytes(24), 1))
       self.safety.set_timer(self.frame * 10_000)
       for address, dat, bus in msgs:
         self.safety.safety_rx_hook(libsafety_py.make_CANPacket(address, bus, dat))
@@ -61,6 +77,8 @@ class TestVolvoFlexRayBox(unittest.TestCase):
       for address, dat, bus in sends:
         if bus == 1:
           self.assertTrue(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(address, bus, dat)), hex(address))
+          if self.box_acks and address == fb.CANID_CMD:
+            self.acks.append((fb.CANID_CMD_ACK, bytes([dat[1], dat[2], fb.ACK_OK]), 1))
       self.frame += 1
     return CS
 
@@ -161,6 +179,47 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     cmds = [dat for address, dat, _ in self.sends if address == fb.CANID_CMD]
     # frames 14 (cruise), 28 (gas) and 20 (blinkers), every 4th cycle
     self.assertEqual(cmds, [fb.build_cmd(fb.CMD_SUBSCRIBE, 1, bytes([2, 3, 14, 0, 3, 0, 28, 0, 3, 0, 20, 0, 3, 0]))])
+
+  def _lowering(self, on=True):
+    self._start()
+    if on:
+      self.CP.alternativeExperience |= hl.ALT_EXP  # the VolvoHeadlightLowering setting
+      self.safety.set_alternative_experience(self.CP.alternativeExperience)
+    self.box_acks = True
+    self.tilt59 = 0x7A9
+
+  def _sent(self, n):
+    out = []
+    for _ in range(n):
+      self._step()
+      out += self.sends
+    return out
+
+  def test_headlight_lowering_is_opt_in(self):
+    self._lowering(on=False)
+    sends = self._sent(300)
+    self.assertFalse([s for s in sends if s[0] in range(0x700, 0x704)])
+    self.assertFalse([s for s in sends if s[0] == fb.CANID_CMD and s[1][1] in (fb.CMD_CHANNEL_CONFIGURE, fb.CMD_INJECTOR_ENABLE)])
+
+  def test_headlight_lowering(self):
+    """the box gets the channels, then a payload for every genuine frame 59, all allowed by the panda (see _step)"""
+    self._lowering()
+    sends = self._sent(300)
+    cmds = [s[1] for s in sends if s[0] == fb.CANID_CMD]
+    self.assertEqual(cmds[0][1], fb.CMD_SUBSCRIBE)
+    self.assertIn(hl.TARGET, [int.from_bytes(cmds[0][6 + 4 * i:8 + 4 * i], 'little') for i in range(cmds[0][5])])
+    self.assertEqual([c[1] for c in cmds[1:6]], [fb.CMD_CHANNEL_CONFIGURE] * 4 + [fb.CMD_INJECTOR_ENABLE])
+    payloads = [s for s in sends if s[0] in range(0x700, 0x704)]
+    self.assertGreater(len(payloads), 2 * 250)  # two per control frame once set up
+    self.assertEqual({hl.tilt(d) for _, d, _ in payloads}, {0x7A9 + hl.OFFSET})
+    self.assertTrue(all(hl.checksum_ok(d) for _, d, _ in payloads))
+
+  def test_headlight_lowering_stops_without_vcu1_frames(self):
+    self._lowering()
+    self._sent(100)
+    self.tilt59 = None
+    self._step()
+    self.assertFalse([s for s in self._sent(5) if s[0] in range(0x700, 0x704)])
 
   def test_no_box_traffic_without_box(self):
     CI = interfaces[CAR.VOLVO_XC40_RECHARGE](get_params(CAR.VOLVO_XC40_RECHARGE, box=False))

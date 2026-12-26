@@ -34,6 +34,8 @@ HOST_HEARTBEAT_LEN = 12
 CMD_LEN = 64
 
 CMD_GET_STATUS = 0x01
+CMD_INJECTOR_ENABLE = 0x02
+CMD_CHANNEL_CONFIGURE = 0x03
 CMD_SUBSCRIBE = 0x05
 CMD_GET_INVENTORY = 0x0B
 ACK_OK = 0
@@ -247,8 +249,10 @@ class RecordingPlan:
 
 
 class FlexRayBoxMonitor:
-  def __init__(self, bus: int):
+  def __init__(self, bus: int, watch=()):
     self.bus = bus
+    self.watch = set(watch)  # frame IDs whose forwarded frames to keep in watched
+    self.watched: list[tuple[int, int, bytes]] = []  # (source, cycle, data) since the last update
     self.now_nanos = 0
     self.heartbeat: Heartbeat | None = None
     self.last_heartbeat_nanos = 0
@@ -266,6 +270,7 @@ class FlexRayBoxMonitor:
   def update(self, can_packets) -> None:
     self.acks = []
     self.inventory = []
+    self.watched = []
     for nanos, frames in can_packets:
       self.now_nanos = max(self.now_nanos, nanos)
       for address, dat, bus in frames:
@@ -294,6 +299,8 @@ class FlexRayBoxMonitor:
             self.last_forwarded_nanos = nanos
             if fwd[0] == FWD_TAG_SINGLE or (len(dat) > 0 and dat[0] >> 4 == 0):  # a segmented frame counts once
               self.received[fwd[2]] += 1
+            if fwd[0] == FWD_TAG_SINGLE and fwd[2] in self.watch:
+              self.watched.append((fwd[1], fwd[3], bytes(dat)))
 
 
 # A step of the session: the command to send, or None to wait for the next control frame. It gets the command's ACK
@@ -305,10 +312,15 @@ class FlexRayBoxSession:
   so this has to run disengaged too. Subscribing again is harmless: it replaces the box's list.
 
   With record, it also subscribes to all other FlexRay frames, at a lower rate and in rounds: ask the box which frames
-  there are, subscribe to a selection, and compare what the box sent with what arrived."""
+  there are, subscribe to a selection, and compare what the box sent with what arrived.
 
-  def __init__(self, config: FlexRayBoxConfig, record: bool = False):
+  setup: commands to send after each SUBSCRIBE, e.g. to configure injection channels; ready once they were all acked,
+  until the box resets or a command fails."""
+
+  def __init__(self, config: FlexRayBoxConfig, record: bool = False, setup: tuple[tuple[int, bytes], ...] = ()):
     self.config = config
+    self.setup = setup
+    self.ready = False
     self.recording = RecordingStatus("starting" if record else "off")
     self.plan = RecordingPlan(config.routes) if record else None
     self.recorded_frame = 0  # when a round last recorded something
@@ -333,6 +345,9 @@ class FlexRayBoxSession:
     """Ends when it has to start over. A failed command starts it over too"""
     yield CMD_SUBSCRIBE, self.config.subscribe_args()
     self.subscribed = True
+    for command in self.setup:
+      yield command
+    self.ready = True
     while self._forwarding(monitor):
       if self.plan is not None:
         yield from self._record_round(monitor, self.plan)
@@ -383,6 +398,7 @@ class FlexRayBoxSession:
   def _restart(self) -> None:
     self.pending = None
     self.subscribed = False
+    self.ready = False
     self.steps = None
 
   def update(self, frame: int, monitor: FlexRayBoxMonitor) -> list[tuple[int, bytes, int]]:

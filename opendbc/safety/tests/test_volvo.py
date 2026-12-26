@@ -26,6 +26,7 @@ import unittest
 from types import SimpleNamespace
 
 from opendbc.car import flexray_box as fb
+from opendbc.car.volvo import headlight_lowering as hl
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
 import opendbc.safety.tests.common as common
@@ -393,6 +394,79 @@ class TestVolvoFlexRayBoxBase(TestVolvoSafetyBase):
     self.safety.set_controls_allowed(True)
     for frame_id in range(0x800):
       self.assertFalse(self._tx(common.make_msg(VOLVO_PT_BUS, frame_id, dat=bytes(32))))
+
+  # VolvoHeadlightLowering: the box replaces VCU1's frame 59, the body tilt, with payloads from the comma
+  def _genuine59(self, tilt, source=fb.SRC_ECU, counter=0):
+    frame = bytearray(bytes.fromhex("0000470000000000"))
+    frame[4], frame[5] = (counter << 4) | (tilt >> 8), tilt & 0xFF
+    return libsafety_py.make_CANPacket(fb.forward_id(source, hl.TARGET, 0), VOLVO_PT_BUS, bytes(frame) + bytes(24))
+
+  def _payload(self, tilt, phase=0, bus=VOLVO_PT_BUS, length=8):
+    frame = bytearray(8)
+    frame[4], frame[5] = tilt >> 8, tilt & 0xFF
+    return common.make_msg(bus, hl.PAYLOAD_ID_BASE + phase, dat=bytes(frame) + bytes(length - 8))
+
+  def _lowering(self, on=True):
+    self.safety.set_alternative_experience(hl.ALT_EXP if on else 0)
+
+  def test_lowering_needs_the_setting(self):
+    self._lowering(False)
+    self._rx(self._genuine59(1960))
+    self.assertFalse(self._tx(common.make_msg(VOLVO_PT_BUS, fb.CANID_CMD, dat=fb.build_cmd(hl.SETUP_COMMANDS[0][0], 1, hl.SETUP_COMMANDS[0][1]))))
+    self.assertFalse(self._tx(common.make_msg(VOLVO_PT_BUS, fb.CANID_CMD, dat=fb.build_cmd(fb.CMD_INJECTOR_ENABLE, 1, b"\x01"))))
+    self.assertFalse(self._tx(self._payload(1960 + 250)))
+
+  def test_lowering_commands(self):
+    self._lowering()
+
+    def cmd(c, args):
+      return self._tx(common.make_msg(VOLVO_PT_BUS, fb.CANID_CMD, dat=fb.build_cmd(c, 1, args)))
+    for c, args in hl.SETUP_COMMANDS:
+      self.assertTrue(cmd(c, args))
+    self.assertTrue(cmd(fb.CMD_INJECTOR_ENABLE, b"\x00"))
+    self.assertFalse(cmd(fb.CMD_INJECTOR_ENABLE, b"\x02"))
+    good = hl.channel_configure_args(2)
+    for i in range(len(good)):  # any other field: another frame, side, cycle or payload ID
+      bad = bytearray(good)
+      bad[i] ^= 0x01
+      self.assertFalse(cmd(fb.CMD_CHANNEL_CONFIGURE, bytes(bad)), f"byte {i}")
+    self.assertFalse(cmd(fb.CMD_CHANNEL_CONFIGURE, good[:-1]))
+    # the others still: relay, data rate, reboot, firmware
+    for c in range(0x100):
+      if c not in (fb.CMD_SUBSCRIBE, fb.CMD_GET_INVENTORY, fb.CMD_GET_STATUS, fb.CMD_INJECTOR_ENABLE, fb.CMD_CHANNEL_CONFIGURE):
+        self.assertFalse(cmd(c, b"\x01"), f"{c=:#x}")
+
+  def test_lowering_payload_limits(self):
+    self._lowering()
+    self._rx(self._genuine59(1960))
+    for phase in range(hl.PHASES):
+      self.assertTrue(self._tx(self._payload(1960 + hl.OFFSET, phase)))
+    for offset in (0, hl.MAX_OFFSET):
+      self.assertTrue(self._tx(self._payload(1960 + offset)))
+    for offset in (-1, hl.MAX_OFFSET + 1):
+      self.assertFalse(self._tx(self._payload(1960 + offset)), offset)
+    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET, phase=hl.PHASES)))
+    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET, bus=0)))
+    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET, length=32)))
+
+  def test_lowering_payload_needs_a_fresh_genuine_frame(self):
+    self._lowering()
+    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET)))
+    for source in (fb.SRC_VEHICLE, fb.SRC_INJECTED, fb.SRC_BYPASS):
+      self._rx(self._genuine59(1960, source=source))
+    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET)))
+    self.safety.set_timer(1_000_000)
+    self._rx(self._genuine59(1960))
+    self.assertTrue(self._tx(self._payload(1960 + hl.OFFSET)))
+    self.safety.set_timer(1_000_000 + 100_001)
+    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET)))
+
+  def test_lowering_follows_the_latest_genuine_tilt(self):
+    self._lowering()
+    self._rx(self._genuine59(1960))
+    self._rx(self._genuine59(1600))
+    self.assertFalse(self._tx(self._payload(1960 + hl.OFFSET)))
+    self.assertTrue(self._tx(self._payload(1600 + hl.OFFSET)))
 
   def test_no_flexray_without_flag(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.volvo, self.SAFETY_PARAM & ~VOLVO_FLAG_FLEXRAY_BOX)

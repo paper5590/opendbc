@@ -62,6 +62,58 @@
 // forwarded at 50 Hz, matches FLEXRAY_FRAME_MAX_AGE in carstate.py
 #define VOLVO_FLEXRAY_FRAME_MAX_AGE_US 250000U
 
+// VolvoHeadlightLowering (opendbc/car/volvo/headlight_lowering.py): the box replaces VCU1's frame 59 with the same frame
+// and a higher body tilt, so the headlight levelling aims lower. Allowed: four injection channels for frame 59 only, the
+// injector on or off, and payloads at most VOLVO_HEADLIGHT_MAX_OFFSET above the latest genuine tilt
+#define VOLVO_ALT_EXP_HEADLIGHT_LOWERING 512
+#define VOLVO_FLEXRAY_BODY_TILT      59U
+#define VOLVO_FLEXRAY_BODY_TILT_PREV 58U   // the slot before it, which arms a replacement
+#define VOLVO_HEADLIGHT_PAYLOAD_ID   0x700U  // + cycle % 4
+#define VOLVO_HEADLIGHT_PHASES       4U
+#define VOLVO_HEADLIGHT_MAX_OFFSET   400U
+#define VOLVO_BODY_TILT_MAX_AGE_US   100000U  // the frame comes every 5 ms
+
+static bool volvo_headlight_lowering(void) {
+  return safety_setup.volvo_flexray_box && ((safety_setup.alternative_experience & VOLVO_ALT_EXP_HEADLIGHT_LOWERING) != 0);
+}
+
+// bits 36-47
+static uint16_t volvo_body_tilt(const uint8_t *dat) {
+  return (uint16_t)(((uint16_t)(dat[4] & 0x0FU) << 8) | dat[5]);
+}
+
+// CMD: [protocol version][cmd][seq][len][args...]. CHANNEL_CONFIGURE args: [0x30][14] + u16 target, u16 trigger,
+// source mask, direction, cycle mask, cycle base, gate enabled, gate offset, gate mask, gate expect, u16 payload ID
+static bool volvo_headlight_cmd_allowed(const CANPacket_t *msg) {
+  const uint8_t *d = msg->data;
+  bool allowed = false;
+  if ((d[0] >> 4U) == FLEXRAY_BOX_PROTO_MAJOR) {
+    if (d[1] == FLEXRAY_BOX_CMD_INJECTOR_ENABLE) {
+      allowed = (d[3] == 1U) && (d[4] <= 1U);
+    } else if (d[1] == FLEXRAY_BOX_CMD_CHANNEL_CONFIGURE) {
+      const uint8_t phase = d[13];
+      allowed = (d[3] == 16U) && (d[4] == 0x30U) && (d[5] == 14U) &&
+                (d[6] == VOLVO_FLEXRAY_BODY_TILT) && (d[7] == 0U) && (d[8] == VOLVO_FLEXRAY_BODY_TILT_PREV) && (d[9] == 0U) &&
+                (d[10] == 0x08U) && (d[11] == 1U) && (d[12] == (VOLVO_HEADLIGHT_PHASES - 1U)) && (phase < VOLVO_HEADLIGHT_PHASES) &&
+                ((d[14] | d[15] | d[16] | d[17]) == 0U) &&
+                (d[18] == (uint8_t)((VOLVO_HEADLIGHT_PAYLOAD_ID + phase) & 0xFFU)) && (d[19] == (uint8_t)(VOLVO_HEADLIGHT_PAYLOAD_ID >> 8));
+    } else {
+      allowed = false;
+    }
+  }
+  return allowed;
+}
+
+static bool volvo_headlight_payload_allowed(const CANPacket_t *msg) {
+  bool allowed = false;
+  if (volvo_headlight_lowering() && safety.volvo_body_tilt_seen &&
+      (safety_get_ts_elapsed(safety_ts, safety.volvo_body_tilt_ts) <= VOLVO_BODY_TILT_MAX_AGE_US)) {
+    const uint16_t tilt = volvo_body_tilt(msg->data);
+    allowed = (tilt >= safety.volvo_body_tilt) && ((uint32_t)(tilt - safety.volvo_body_tilt) <= VOLVO_HEADLIGHT_MAX_OFFSET);
+  }
+  return allowed;
+}
+
 static bool volvo_flexray_gas_valid(void) {
   return flexray_box_alive() && safety.volvo_flexray_gas_seen &&
          (safety_get_ts_elapsed(safety_ts, safety.volvo_flexray_gas_ts) <= VOLVO_FLEXRAY_FRAME_MAX_AGE_US);
@@ -93,6 +145,15 @@ static void volvo_rx_unchecked_hook(const CANPacket_t *msg) {
       // SG_ CRUISE_ENABLED : 23|1@0+
       const bool cruise_enabled = ((msg->data[2] >> 7) & 1U) != 0U;
       pcm_cruise_check(cruise_enabled && volvo_flexray_cruise_valid());
+    }
+
+    // the genuine body tilt from VCU1, in any cycle
+    const uint32_t addr = msg->addr;
+    if (((addr >> 19U) == FLEXRAY_BOX_FWD_TAG_SINGLE) && (((addr >> 17U) & 0x3U) == FLEXRAY_BOX_SRC_ECU) &&
+        (((addr >> 6U) & 0x7FFU) == VOLVO_FLEXRAY_BODY_TILT) && (GET_LEN(msg) == VOLVO_FLEXRAY_FRAME_LEN)) {
+      safety.volvo_body_tilt_seen = true;
+      safety.volvo_body_tilt_ts = safety_ts;
+      safety.volvo_body_tilt = volvo_body_tilt(msg->data);
     }
   }
 }
@@ -271,7 +332,11 @@ static bool volvo_tx_hook(const CANPacket_t *msg) {
   }
 
   // only in the TX allowlist with the FlexRay box
-  if ((msg->addr == FLEXRAY_BOX_CMD) && !flexray_box_cmd_allowed(msg)) {
+  if ((msg->addr == FLEXRAY_BOX_CMD) && !flexray_box_cmd_allowed(msg) && !(volvo_headlight_lowering() && volvo_headlight_cmd_allowed(msg))) {
+    tx = false;
+  }
+  if ((msg->addr >= VOLVO_HEADLIGHT_PAYLOAD_ID) && (msg->addr < (VOLVO_HEADLIGHT_PAYLOAD_ID + VOLVO_HEADLIGHT_PHASES)) &&
+      !volvo_headlight_payload_allowed(msg)) {
     tx = false;
   }
 
@@ -314,6 +379,11 @@ static safety_config volvo_init(uint16_t param) {
     {VOLVO_PSCM_RELATED, VOLVO_MAIN_BUS, 8, .check_relay = true},
     {FLEXRAY_BOX_HOST_HEARTBEAT, VOLVO_PT_BUS, 12, .check_relay = false},
     {FLEXRAY_BOX_CMD, VOLVO_PT_BUS, 64, .check_relay = false},  // SUBSCRIBE only, see volvo_tx_hook
+    // VolvoHeadlightLowering payloads, see volvo_headlight_payload_allowed
+    {VOLVO_HEADLIGHT_PAYLOAD_ID, VOLVO_PT_BUS, 8, .check_relay = false},
+    {VOLVO_HEADLIGHT_PAYLOAD_ID + 1U, VOLVO_PT_BUS, 8, .check_relay = false},
+    {VOLVO_HEADLIGHT_PAYLOAD_ID + 2U, VOLVO_PT_BUS, 8, .check_relay = false},
+    {VOLVO_HEADLIGHT_PAYLOAD_ID + 3U, VOLVO_PT_BUS, 8, .check_relay = false},
   };
 
   // Define RX checks - PT bus addresses depend on CMA vs SPA

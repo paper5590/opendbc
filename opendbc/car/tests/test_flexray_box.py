@@ -44,8 +44,8 @@ class TestProtocol(unittest.TestCase):
 
 class Box:
   """The box's side of the link, as far as the session depends on it"""
-  def __init__(self):
-    self.monitor, self.session = fb.FlexRayBoxMonitor(BUS), fb.FlexRayBoxSession(CONFIG)
+  def __init__(self, setup=()):
+    self.monitor, self.session = fb.FlexRayBoxMonitor(BUS), fb.FlexRayBoxSession(CONFIG, setup=setup)
     self.frame, self.counter = 0, 0
     self.alive, self.forwarding, self.forward_all = True, True, False
     self.ack_status: int | None = fb.ACK_OK
@@ -139,6 +139,63 @@ class TestSession(unittest.TestCase):
 
 
 ALL_CYCLES = (1 << 64) - 1
+
+
+SETUP = ((fb.CMD_CHANNEL_CONFIGURE, b"chan"), (fb.CMD_INJECTOR_ENABLE, b"\x01"))
+
+
+class TestSetup(unittest.TestCase):
+  def test_setup_after_subscribe(self):
+    box = Box(SETUP)
+    self.assertFalse(box.session.ready)
+    self.assertEqual([c for _, c in box.step(500)], [fb.CMD_SUBSCRIBE, fb.CMD_CHANNEL_CONFIGURE, fb.CMD_INJECTOR_ENABLE])
+    self.assertEqual(box.last_cmd, fb.build_cmd(fb.CMD_INJECTOR_ENABLE, 3, b"\x01"))
+    self.assertTrue(box.session.ready)
+
+  def test_no_setup_by_default(self):
+    box = Box()
+    box.step(500)
+    self.assertTrue(box.session.ready)
+
+  def test_setup_again_after_reset(self):
+    box = Box(SETUP)
+    box.step(100)
+    box.counter = 7
+    self.assertEqual([c for _, c in box.step(100)], [fb.CMD_SUBSCRIBE, fb.CMD_CHANNEL_CONFIGURE, fb.CMD_INJECTOR_ENABLE])
+    self.assertTrue(box.session.ready)
+
+  def test_not_ready_while_setting_up_again(self):
+    box = Box(SETUP)
+    box.step(100)
+    box.counter = 7
+    box.step(1)  # sees the reset, sends SUBSCRIBE
+    self.assertFalse(box.session.ready)
+
+  def test_refused_setup_starts_over(self):
+    box = Box(SETUP)
+    box.step(1)  # SUBSCRIBE, acked
+    box.ack_status = 5
+    box.step(3)
+    self.assertFalse(box.session.ready)
+    box.ack_status = fb.ACK_OK
+    box.step(300)
+    self.assertTrue(box.session.ready)
+
+
+class TestWatch(unittest.TestCase):
+  def test_watched_frames_since_the_last_update(self):
+    monitor = fb.FlexRayBoxMonitor(BUS, watch={59})
+    frames = [(fb.forward_id(fb.SRC_ECU, 59, 5), b"a", BUS), (fb.forward_id(fb.SRC_INJECTED, 59, 6), b"b", BUS),
+              (fb.forward_id(fb.SRC_ECU, 14, 5), b"c", BUS), (fb.forward_id(fb.SRC_ECU, 59, 7), b"d", 0)]
+    monitor.update([(1, frames)])
+    self.assertEqual(monitor.watched, [(fb.SRC_ECU, 5, b"a"), (fb.SRC_INJECTED, 6, b"b")])
+    monitor.update([(2, [])])
+    self.assertEqual(monitor.watched, [])
+
+  def test_nothing_watched_by_default(self):
+    monitor = fb.FlexRayBoxMonitor(BUS)
+    monitor.update([(1, [(fb.forward_id(fb.SRC_ECU, 59, 5), b"a", BUS)])])
+    self.assertEqual(monitor.watched, [])
 
 
 class RecordingBox:

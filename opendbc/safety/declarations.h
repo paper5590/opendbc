@@ -350,6 +350,9 @@ typedef struct {
   uint32_t volvo_flexray_gas_ts;
   bool volvo_flexray_cruise_seen;
   uint32_t volvo_flexray_cruise_ts;
+  bool volvo_body_tilt_seen;
+  uint32_t volvo_body_tilt_ts;
+  uint16_t volvo_body_tilt;
 } SafetyState;
 
 typedef struct {

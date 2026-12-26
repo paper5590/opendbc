@@ -2,7 +2,8 @@
 
 #include "opendbc/safety/declarations.h"
 
-// FlexRay box <-> comma CAN-FD link, read only. The comma side is opendbc/car/flexray_box.py
+// FlexRay box <-> comma CAN-FD link, read only except for opt-in injection in a car port. The comma side is
+// opendbc/car/flexray_box.py
 
 #define FLEXRAY_BOX_HEARTBEAT       0x1FFFF000U
 #define FLEXRAY_BOX_CMD             0x1FFFF010U
@@ -14,6 +15,7 @@
 
 // Forwarded frame ID: tag << 19 | source << 17 | frame_id << 6 | cycle
 #define FLEXRAY_BOX_FWD_TAG_SINGLE  1U
+#define FLEXRAY_BOX_SRC_ECU         1U
 #define FLEXRAY_BOX_SRC_INJECTED    2U
 #define FLEXRAY_BOX_CYCLE_MASK      0x3U
 
@@ -21,6 +23,9 @@
 #define FLEXRAY_BOX_CMD_GET_STATUS     0x01U
 #define FLEXRAY_BOX_CMD_SUBSCRIBE      0x05U
 #define FLEXRAY_BOX_CMD_GET_INVENTORY  0x0BU
+// injection, which a car port allows only for its own frames: see VolvoHeadlightLowering in volvo.h
+#define FLEXRAY_BOX_CMD_INJECTOR_ENABLE    0x02U
+#define FLEXRAY_BOX_CMD_CHANNEL_CONFIGURE  0x03U
 
 // CRC-8/SAE-J1850: poly 0x1D, init 0xFF, xorout 0xFF, not reflected
 static uint8_t flexray_box_crc8(const uint8_t *dat, unsigned int len) {
