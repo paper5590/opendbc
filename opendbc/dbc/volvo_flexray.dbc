@@ -6,10 +6,25 @@ BO_ 14 VCU_STATUS_0E: 32 XXX
  SG_ DRIVING_NO_CRUISE : 22|1@0+ (1,0) [0|1] "" XXX
  SG_ CRUISE_ENABLED : 23|1@0+ (1,0) [0|1] "" XXX
 
+BO_ 30 LIGHTS: 32 XXX
+ SG_ LEFT_SIGNAL_LAMP : 32|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_SIGNAL_LAMP : 33|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 35 IMU: 32 XXX
+ SG_ LAT_ACCEL : 23|15@0- (0.0085,0) [-139|139] "m/s^2" XXX
+ SG_ LONG_ACCEL : 38|15@0- (0.0085,0) [-139|139] "m/s^2" XXX
+ SG_ VERT_ACCEL : 50|10@0- (0.0053,9.09) [6.4|11.8] "m/s^2" XXX
+ SG_ ROLL_RATE : 71|16@0- (0.00022,0) [-7.2|7.2] "rad/s" XXX
+ SG_ YAW_RATE : 87|16@0- (0.00024,0) [-7.9|7.9] "rad/s" XXX
+ SG_ YAW_RATE_2 : 119|16@0- (0.00024,0) [-7.9|7.9] "rad/s" XXX
+
 BO_ 59 VCU1_BODY_TILT: 32 XXX
  SG_ CHECKSUM : 31|8@0+ (1,0) [0|255] "" XXX
  SG_ COUNTER : 39|4@0+ (1,0) [0|14] "" XXX
  SG_ BODY_TILT : 35|12@0+ (1,0) [0|4095] "" XXX
+
+BO_ 19 GPS_MAYBE: 32 XXX
+ SG_ SPEED : 113|18@0+ (0.001,0) [0|262.143] "m/s" XXX
 
 BO_ 20 SWM: 32 XXX
  SG_ LEFT_SIGNAL_ACTIVE : 74|1@0+ (1,0) [0|1] "" XXX
@@ -27,3 +42,15 @@ CM_ BO_ 59 "From VCU1 (ECU side of the box), every 5 ms cycle: the body pitch it
 CM_ SG_ 59 BODY_TILT "Higher = nose up. One person in the back seat is about +9; hard braking about -60, full throttle about +100. Raising it by 200 lowered the low beam about 0.5 deg as the windscreen camera saw it on a door about 2 m away (more at the lamp), and it stops lowering at about +400 (see opendbc/car/volvo/headlight_lowering.py).";
 CM_ SG_ 59 CHECKSUM "CRC-8, polynomial 0x1D, over bytes 5 and 4, XOR a value per counter: see headlight_lowering.py";
 CM_ SG_ 59 COUNTER "0 to 14, about once per 2 cycles";
+CM_ BO_ 19 "From Thomas' StarPilot DBC, which has SPEED as 21 bits from bit 116; on the XC40 the top 3 bits are always 5 and the lower 18 are the speed. ELEVATION and the rest not checked. Every cycle, vehicle side.";
+CM_ SG_ 19 SPEED "Within about 0.4% of the wheel speed, r=0.998 on 2026-12-26 drives. Maybe GPS speed";
+CM_ BO_ 30 "From Thomas' StarPilot DBC. Even cycles only, vehicle side. His BRAKE_PEDAL (22|15) is always 0 on the XC40 and left out.";
+CM_ SG_ 30 LEFT_SIGNAL_LAMP "The lamp's flashing: on about half the time while the blinker is on";
+CM_ SG_ 30 RIGHT_SIGNAL_LAMP "The lamp's flashing: on about half the time while the blinker is on";
+CM_ BO_ 35 "The car's motion sensor (IMU, from SRS on the vehicle side). Odd cycles only: even cycles carry other data. Layout from Thomas' StarPilot DBC, where bits 16-30 and 33-47 are named the other way around. Checked against the comma's IMU and the car's speed and steering on 2026-12-26 drives; CAN 0x90, 0x92 and 0x97 carry copies (volvo_mid_1.dbc).";
+CM_ SG_ 35 LAT_ACCEL "Positive = toward the left. r=0.98";
+CM_ SG_ 35 LONG_ACCEL "Positive = speeding up; includes the road's slope. r=0.96";
+CM_ SG_ 35 VERT_ACCEL "Approximate, includes gravity. r=0.76";
+CM_ SG_ 35 ROLL_RATE "Sign not checked. r=0.93";
+CM_ SG_ 35 YAW_RATE "Positive = turning left. r=1.00";
+CM_ SG_ 35 YAW_RATE_2 "A second copy of YAW_RATE";
