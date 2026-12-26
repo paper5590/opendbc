@@ -66,7 +66,7 @@ CM_ SG_ 35 VERT_ACCEL "Approximate, includes gravity. r=0.76";
 CM_ SG_ 35 ROLL_RATE "Sign not checked. r=0.93";
 CM_ SG_ 35 YAW_RATE "Positive = turning left. r=1.00";
 CM_ SG_ 35 YAW_RATE_2 "A second copy of YAW_RATE";
-CM_ BO_ 10 "Parking sensors, vehicle side, in cycles 1 and 5 of every 8 (odd); the even cycles carry other data. Started from Thomas' StarPilot DBC (4 of these 8). Each sensor is the distance in cm, 0 when off or nothing seen. Checked against the infotainment screen on 2026-12-26: about 30 cm shows red, 40-50 orange, 75 yellow. The screen shows them left to right as OUTER_LEFT, INNER_LEFT, INNER_RIGHT, OUTER_RIGHT.";
+CM_ BO_ 10 "Parking sensors, vehicle side, in cycles 1 and 5 of every 8 (odd); the even cycles carry other data. Started from Thomas' StarPilot DBC (4 of these 8). Each sensor is the distance in cm, 0 when off or nothing seen: with a laser meter at 49.9 cm the front ones read 46-48, and they changed by about as much as the laser when the car moved. Checked against the infotainment screen on 2026-12-26: about 30 cm shows red, 40-50 orange, 75 yellow. The screen shows them left to right as OUTER_LEFT, INNER_LEFT, INNER_RIGHT, OUTER_RIGHT.";
 CM_ SG_ 10 PARKING_SENSORS_ACTIVE "1 in Drive and Reverse, 0 in Park";
 CM_ SG_ 10 PARKING_SENSOR_WARNING "1 while reversing toward an obstacle, then 0";
 CM_ SG_ 10 FRONT_OUTER_LEFT "Thomas' PARKING_SENSOR_4";
