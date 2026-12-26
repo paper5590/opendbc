@@ -1,17 +1,32 @@
 from opendbc.car import structs, Bus
 from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.volvo.values import DBC, CarControllerParams, VolvoSPAPlatformConfig, CAR
+from opendbc.car.flexray_box import FlexRayBoxMonitor, RecordingStatus
+from opendbc.car.volvo.values import DBC, FLEXRAY_BOX_CONFIG, CarControllerParams, VolvoFlags, VolvoSPAPlatformConfig, CAR
 from opendbc.car.interfaces import CarStateBase
 
 GearShifter = structs.CarState.GearShifter
 TransmissionType = structs.CarParams.TransmissionType
+
+# main-bus SPEED (0x60) is raw counts in the DBC; measured against GPS ground speed
+SPEED_TO_MS = 0.003977
+
+# native rest value of ACCELERATOR_PEDAL_POS, per PT DBC (they are different messages)
+GAS_IDLE_CMA = 20
+GAS_IDLE_SPA = 0
+
+# FlexRay box: frames older than this many 100 Hz updates are stale, matches VOLVO_FLEXRAY_FRAME_MAX_AGE_US in volvo.h
+FLEXRAY_FRAME_MAX_AGE = 25
+FLEXRAY_FRAMES = ("VCU_STATUS_0E", "VCU_STATUS_1C", "SWM")
 
 
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
     self.is_spa = isinstance(CAR(CP.carFingerprint).config, VolvoSPAPlatformConfig)
+    self.flexray_box_monitor = FlexRayBoxMonitor(FLEXRAY_BOX_CONFIG.bus) if CP.flags & VolvoFlags.FLEXRAY_BOX else None
+    self.flexray_recording = RecordingStatus("starting" if CP.flags & VolvoFlags.FLEXRAY_BOX else "off")
+    self.flexray_frame_age = dict.fromkeys(FLEXRAY_FRAMES, FLEXRAY_FRAME_MAX_AGE + 1)
     self.cruise_enabled_prev = False
     self.cruise_last_disabled_frame = 0
     self.cruise_double_tap_active = False
@@ -33,20 +48,51 @@ class CarState(CarStateBase):
     self.msg_lca_4 = {}
     self.msg_lca_6 = {}
     self.msg_lca_7 = {}
+
+  def update_flexray(self, cp) -> tuple[bool, bool, bool, bool]:
+    """(gas pressed, cruise enabled, left blinker, right blinker) from the FlexRay box. Must match volvo.h"""
+    assert self.flexray_box_monitor is not None
+    # forwarded frames aren't frequency checked by the parser: missing ones drop cruise here instead
+    for name in FLEXRAY_FRAMES:
+      received = len(next(iter(cp.vl_all[name].values()), [])) > 0
+      self.flexray_frame_age[name] = 0 if received else min(self.flexray_frame_age[name] + 1, FLEXRAY_FRAME_MAX_AGE + 1)
+    fresh = {name: self.flexray_box_monitor.present and age <= FLEXRAY_FRAME_MAX_AGE for name, age in self.flexray_frame_age.items()}
+
+    gas_pressed = fresh["VCU_STATUS_1C"] and cp.vl["VCU_STATUS_1C"]["ACCEL_PEDAL"] > 1.0  # percent
+    # no engaging without the gas pedal
+    cruise = fresh["VCU_STATUS_0E"] and fresh["VCU_STATUS_1C"] and cp.vl["VCU_STATUS_0E"]["CRUISE_ENABLED"] == 1
+    left = fresh["SWM"] and cp.vl["SWM"]["LEFT_SIGNAL_ACTIVE"] == 1
+    right = fresh["SWM"] and cp.vl["SWM"]["RIGHT_SIGNAL_ACTIVE"] == 1
+    return gas_pressed, cruise, left, right
+
   def update(self, can_parsers) -> structs.CarState:
     cp_main = can_parsers[Bus.main]
-    cp_pt = can_parsers[Bus.pt]
+    cp_pt = can_parsers.get(Bus.pt)  # not with the FlexRay box
     cp_party = can_parsers[Bus.party]
     ret = structs.CarState()
 
+    if self.flexray_box_monitor is not None:
+      ret.gasPressed, cruise_raw, left_blinker, right_blinker = self.update_flexray(can_parsers[Bus.adas])
+      # opt-in for now (bit 8 of alternativeExperience): blinkers turn on openpilot's lane changes
+      if self.CP.alternativeExperience & 256:
+        ret.leftBlinker, ret.rightBlinker = left_blinker, right_blinker
+
     # car speed
-    # Basic vehicle state from BUS1_SPEED on PT bus
-    ret.vEgoRaw = cp_pt.vl["BUS1_SPEED"]["BUS1_SPEED"]
+    # SPEED on the main bus, not BUS1_SPEED on the PT bus: the main bus is identical
+    # across harnesses, while which car bus lands on PT (bus 1) is not, and the PT DBC
+    # in use depends on the fingerprint. Regressed against GPS ground speed over two
+    # routes on different harnesses: r=0.99989 both, residual sd 0.35-0.40 km/h.
+    ret.vEgoRaw = cp_main.vl["SPEED"]["SPEED"] * SPEED_TO_MS
     ret.vEgo, ret.aEgo = self.update_speed_kf(ret.vEgoRaw)
     ret.standstill = ret.vEgoRaw <= 0.1 # 0.1 m/s
 
     # gas
-    ret.gasPressed = cp_pt.vl["ECM_1"]["ACCELERATOR_PEDAL_POS"] > 20+1 # 20 baseline + 1 tolerance
+    # The two ECM_1 messages are different signals on different networks, each with its
+    # own native rest value: the CMA one floors at 20, the SPA one at 0. Compare against
+    # the right idle baseline rather than a shared constant.
+    if self.flexray_box_monitor is None:
+      gas_idle = GAS_IDLE_SPA if self.is_spa else GAS_IDLE_CMA
+      ret.gasPressed = cp_pt.vl["ECM_1"]["ACCELERATOR_PEDAL_POS"] > gas_idle + 1 # + 1 tolerance
 
     # brake
     #ret.brakePressed = bool(cp_main.vl["LCA_2"]["BRAKE_PEDAL_PRESSED_A"] or cp_main.vl["LCA_2"]["BRAKE_PEDAL_PRESSED_B"])
@@ -63,14 +109,16 @@ class CarState(CarStateBase):
     #ret.steeringAngleDeg = cp_party.vl['SAS']['SAS_ANGLE_SENSOR']
 
     # Driver steering torque feedback (used for driver override detection)
-    ret.steeringTorque = -cp_party.vl['DRIVER_INPUT']['STEERING_DRIVER_INPUT']  # Car right turn is negative, openpilot right turn is positive
+    ret.steeringTorque = cp_party.vl['DRIVER_INPUT']['STEERING_DRIVER_INPUT']  # positive is to the left, like the steering angle
     ret.steeringPressed = abs(cp_party.vl['DRIVER_INPUT']['STEERING_DRIVER_INPUT']) > 2
 
     # EPS status - placeholder until actual signal is found
     self.eps_active = True  # Assume EPS is active for now
 
     # cruise - double-tap detection (on-off-on within 500ms/50 frames / 1000ms/100 frames)
-    if self.is_spa:
+    if self.flexray_box_monitor is not None:
+      pass  # cruise_raw is set above
+    elif self.is_spa:
       # SPA: byte 0 bit 1, inverted (0 = cruise on, 1 = cruise off)
       cruise_raw = cp_pt.vl["BUS1_CRUISE_CONTROL"]["CRUISE_CONTROL_SPA_ENABLED"] == 1
     else:
@@ -95,6 +143,9 @@ class CarState(CarStateBase):
     # blockPcmEnable prevents openpilot engagement until double-tap detected
     ret.cruiseState.enabled = cruise_raw
     ret.blockPcmEnable = use_double_tap and not self.cruise_double_tap_active
+    if self.CP.flags & VolvoFlags.FLEXRAY_RECORD_ONLY:
+      # the exception to matching the panda, which never allows controls then: the raw state is there to check the signal
+      ret.blockPcmEnable = True
 
     self.cruise_enabled_prev = cruise_raw
     self.gas_pressed_prev = ret.gasPressed
@@ -115,10 +166,6 @@ class CarState(CarStateBase):
       ret.gearShifter = GearShifter.drive
     elif gearPosition == 4:
       ret.gearShifter = GearShifter.drive
-
-    # blinkers TODO FlexRay
-    ret.leftBlinker = False
-    ret.rightBlinker = False
 
     # lock info TODO FlexRay
     ret.doorOpen = False # TODO: add door open
@@ -144,8 +191,13 @@ class CarState(CarStateBase):
 
   @staticmethod
   def get_can_parsers(CP):
-    return {
+    parsers = {
       Bus.main: CANParser(DBC[CP.carFingerprint][Bus.main], [], 0),
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 1),
       Bus.party: CANParser(DBC[CP.carFingerprint][Bus.party], [], 2),
     }
+    if CP.flags & VolvoFlags.FLEXRAY_BOX:
+      # nan: no frequency check, see update_flexray
+      parsers[Bus.adas] = CANParser(DBC[CP.carFingerprint][Bus.adas], [(name, float('nan')) for name in FLEXRAY_FRAMES], FLEXRAY_BOX_CONFIG.bus)
+    else:
+      parsers[Bus.pt] = CANParser(DBC[CP.carFingerprint][Bus.pt], [], 1)
+    return parsers

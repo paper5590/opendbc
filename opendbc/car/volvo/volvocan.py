@@ -3,6 +3,7 @@ from opendbc.car.volvo.helpers import checksum_lca_2_message, checksum_2_0x69_me
 from opendbc.car.carlog import carlog
 
 def create_lca_message(packer, lat_active: bool, apply_angle: float, msg_lca: dict,
+                       authority_pos: int = 614, authority_neg: int = -614,
                        overrides: dict | None = None):
   """
   Create LCA (Lane Centering Assist) steering command for Volvo CMA platform.
@@ -17,6 +18,11 @@ def create_lca_message(packer, lat_active: bool, apply_angle: float, msg_lca: di
     lat_active: Whether lateral control is active
     apply_angle: Steering angle in degrees (positive = left, negative = right)
     msg_lca: Dictionary containing LCA message values
+    authority_pos: LCA_STEER_LOOSELY value [0..614] — right-pull torque-authority
+                   envelope. Saturated (614) for stock-equivalent stiff feel; the
+                   carcontroller envelope tracker collapses this on driver override
+                   and rebuilds slowly to reproduce stock PA's easy-override feel.
+    authority_neg: LCA_STEER_LOOSELY_INV value [-614..0] — left-pull authority.
     overrides: Optional dict of signal overrides (keys are UPPERCASE DBC signal names)
   """
   if not lat_active:
@@ -29,9 +35,9 @@ def create_lca_message(packer, lat_active: bool, apply_angle: float, msg_lca: di
     'NEW_SIGNAL_1': 3,
     'LCA_ENABLE_INV': 0 if lat_active else 1,
     'LANE_KEEP_ACTIVE_INV': 3,
-    'LCA_STEER_LOOSELY': 614 if lat_active else 0,
+    'LCA_STEER_LOOSELY': int(authority_pos) if lat_active else 0,
     'NEW_SIGNAL_7': 7,
-    'LCA_STEER_LOOSELY_INV': -614 if lat_active else 0,
+    'LCA_STEER_LOOSELY_INV': int(authority_neg) if lat_active else 0,
     'LCA_RATE_OF_CHANGE': 80 if lat_active else 251, # Steering rate - Stock LCA increased from 35 to 39 steppedly when steering request was overriden by openpilot that couldn't steer enough
     'LCA_STEER': msg_lca['LCA_STEER'],
     'NEW_SIGNAL_6': 15,
@@ -44,26 +50,25 @@ def create_lca_message(packer, lat_active: bool, apply_angle: float, msg_lca: di
 
   return packer.make_can_msg('LCA', 2, values)
 
-def create_pscm_message(packer, lat_active: bool, msg_pscm: dict, frame: int, spoof_pa_hands_on_wheel: bool):
+def create_pscm_message(packer, msg_pscm: dict, spoof_hands_on_wheel: bool):
   values = {
     'PSCM_ANGLE_SENSOR': msg_pscm['PSCM_ANGLE_SENSOR'],
     'BIT_0': msg_pscm['BIT_0'],
-    'HANDS_ON_STEERING_WHEEL_A': msg_pscm['HANDS_ON_STEERING_WHEEL_A'],
-    'HANDS_ON_STEERING_WHEEL_B': msg_pscm['HANDS_ON_STEERING_WHEEL_B'],
+    'HANDS_ON_WHEEL_ALERT_TIMER': msg_pscm['HANDS_ON_WHEEL_ALERT_TIMER'],
+    'HANDS_ON_WHEEL_ALERT_FLAGS': msg_pscm['HANDS_ON_WHEEL_ALERT_FLAGS'],
+    'PADDING': msg_pscm['PADDING'],
+    'FAST_TIMER': msg_pscm['FAST_TIMER'],
+    'NEW_SIGNAL_3': msg_pscm['NEW_SIGNAL_3'],
+    'NEW_SIGNAL_4': msg_pscm['NEW_SIGNAL_4'],
+    'NEW_SIGNAL_5': msg_pscm['NEW_SIGNAL_5'],
     'BYTE_4': msg_pscm['BYTE_4'],
     'DRIVER_INPUT_DEVIATION': msg_pscm['DRIVER_INPUT_DEVIATION'],
-    'BYTE_6': msg_pscm['BYTE_6'],
     'BYTE_7': msg_pscm['BYTE_7'],
   }
 
-  # Spoof hands on wheel when:
-  # - lat_active (openpilot is steering), OR
-  # - spoof_pa_hands_on_wheel (Pilot Assist is engaged AND toggle enabled)
-  if lat_active or spoof_pa_hands_on_wheel:
-    #values['DRIVER_INPUT_DEVIATION'] = -1 # Spoof hands on steering wheel
-    #values['DRIVER_INPUT_DEVIATION'] = 1 if frame % 2 == 0 else 0
-    values['HANDS_ON_STEERING_WHEEL_B'] = 186 if frame % 2 == 0 else 154 # msg_pscm['HANDS_ON_STEERING_WHEEL_B']
-    values['HANDS_ON_STEERING_WHEEL_A'] = 195 if frame % 2 == 0 else 249 # msg_pscm['HANDS_ON_STEERING_WHEEL_A']
+  if spoof_hands_on_wheel:
+    values['HANDS_ON_WHEEL_ALERT_FLAGS'] = 3  # follow timer
+    values['HANDS_ON_WHEEL_ALERT_TIMER'] = 0  # seconds since last hands on wheel
 
   return packer.make_can_msg('PSCM', 0, values)
 

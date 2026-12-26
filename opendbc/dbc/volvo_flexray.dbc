@@ -1,0 +1,75 @@
+CM_ "Volvo CMA/SPA FlexRay frames, as forwarded by the FlexRay box on bus 1. Address = FlexRay frame ID: opendbc/car/flexray_box.py rewrites the box's 29-bit CAN IDs before parsing. Decoded on SPA (thomasfifer/StarPilot), not verified on CMA yet.";
+
+BO_ 10 ASDM: 32 XXX
+ SG_ PARKING_SENSORS_ACTIVE : 65|1@0+ (1,0) [0|1] "" XXX
+ SG_ PARKING_SENSOR_WARNING : 69|1@0+ (1,0) [0|1] "" XXX
+ SG_ FRONT_INNER_LEFT : 73|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ FRONT_INNER_RIGHT : 89|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ FRONT_OUTER_LEFT : 105|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ FRONT_OUTER_RIGHT : 121|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ REAR_INNER_LEFT : 169|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ REAR_INNER_RIGHT : 185|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ REAR_OUTER_LEFT : 201|10@0- (-1,0) [0|1023] "cm" XXX
+ SG_ REAR_OUTER_RIGHT : 217|10@0- (-1,0) [0|1023] "cm" XXX
+
+BO_ 14 VCU_STATUS_0E: 32 XXX
+ SG_ BRAKE_PRESSED : 7|2@0+ (1,0) [0|3] "" XXX
+ SG_ PARKED : 21|1@0+ (1,0) [0|1] "" XXX
+ SG_ DRIVING_NO_CRUISE : 22|1@0+ (1,0) [0|1] "" XXX
+ SG_ CRUISE_ENABLED : 23|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 30 LIGHTS: 32 XXX
+ SG_ LEFT_SIGNAL_LAMP : 32|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_SIGNAL_LAMP : 33|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 35 IMU: 32 XXX
+ SG_ LAT_ACCEL : 23|15@0- (0.0085,0) [-139|139] "m/s^2" XXX
+ SG_ LONG_ACCEL : 38|15@0- (0.0085,0) [-139|139] "m/s^2" XXX
+ SG_ VERT_ACCEL : 50|10@0- (0.0053,9.09) [6.4|11.8] "m/s^2" XXX
+ SG_ ROLL_RATE : 71|16@0- (0.00022,0) [-7.2|7.2] "rad/s" XXX
+ SG_ YAW_RATE : 87|16@0- (0.00024,0) [-7.9|7.9] "rad/s" XXX
+ SG_ YAW_RATE_2 : 119|16@0- (0.00024,0) [-7.9|7.9] "rad/s" XXX
+
+BO_ 59 VCU1_BODY_TILT: 32 XXX
+ SG_ CHECKSUM : 31|8@0+ (1,0) [0|255] "" XXX
+ SG_ COUNTER : 39|4@0+ (1,0) [0|14] "" XXX
+ SG_ BODY_TILT : 35|12@0+ (1,0) [0|4095] "" XXX
+
+BO_ 19 GPS_MAYBE: 32 XXX
+ SG_ SPEED : 113|18@0+ (0.001,0) [0|262.143] "m/s" XXX
+
+BO_ 20 SWM: 32 XXX
+ SG_ LEFT_SIGNAL_ACTIVE : 74|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_SIGNAL_ACTIVE : 75|1@0+ (1,0) [0|1] "" XXX
+ SG_ LEFT_SIGNAL_PRESSED : 102|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_SIGNAL_PRESSED : 103|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 28 VCU_STATUS_1C: 32 XXX
+ SG_ ACCEL_PEDAL : 6|15@0+ (0.00390625,0) [0|100] "%" XXX
+
+CM_ SG_ 20 LEFT_SIGNAL_ACTIVE "Steady for the whole indication";
+CM_ SG_ 20 RIGHT_SIGNAL_ACTIVE "Steady for the whole indication";
+
+CM_ BO_ 59 "From VCU1 (ECU side of the box), every 5 ms cycle: the body pitch it gets from the height sensors, which the headlight levelling follows. FlexRay frame 14 carries the same value (bits 36-47, signed, about 2014 lower). The car's IMU is FlexRay frame 35 from SRS in odd cycles, copied to CAN 0x90, 0x92 and 0x97 (volvo_mid_1.dbc).";
+CM_ SG_ 59 BODY_TILT "Higher = nose up. One person in the back seat is about +9; hard braking about -60, full throttle about +100. Raising it lowers the low beam: about 0.55 deg at +100, 1.7 deg at +250, 2.6 deg at +400 (camera and laser meter, about +-25%) (see opendbc/car/volvo/headlight_lowering.py).";
+CM_ SG_ 59 CHECKSUM "CRC-8, polynomial 0x1D, over bytes 5 and 4, XOR a value per counter: see headlight_lowering.py";
+CM_ SG_ 59 COUNTER "0 to 14, about once per 2 cycles";
+CM_ BO_ 19 "From Thomas' StarPilot DBC, which has SPEED as 21 bits from bit 116; on the XC40 the top 3 bits are always 5 and the lower 18 are the speed. ELEVATION and the rest not checked. Every cycle, vehicle side.";
+CM_ SG_ 19 SPEED "Within about 0.4% of the wheel speed, r=0.998 on 2026-12-26 drives. Maybe GPS speed";
+CM_ BO_ 30 "From Thomas' StarPilot DBC. Even cycles only, vehicle side. His BRAKE_PEDAL (22|15) is always 0 on the XC40 and left out.";
+CM_ SG_ 30 LEFT_SIGNAL_LAMP "The lamp's flashing: on about half the time while the blinker is on";
+CM_ SG_ 30 RIGHT_SIGNAL_LAMP "The lamp's flashing: on about half the time while the blinker is on";
+CM_ BO_ 35 "The car's motion sensor (IMU, from SRS on the vehicle side). Odd cycles only: even cycles carry other data. Layout from Thomas' StarPilot DBC, where bits 16-30 and 33-47 are named the other way around. Checked against the comma's IMU and the car's speed and steering on 2026-12-26 drives; CAN 0x90, 0x92 and 0x97 carry copies (volvo_mid_1.dbc).";
+CM_ SG_ 35 LAT_ACCEL "Positive = toward the left. r=0.98";
+CM_ SG_ 35 LONG_ACCEL "Positive = speeding up; includes the road's slope. r=0.96";
+CM_ SG_ 35 VERT_ACCEL "Approximate, includes gravity. r=0.76";
+CM_ SG_ 35 ROLL_RATE "Sign not checked. r=0.93";
+CM_ SG_ 35 YAW_RATE "Positive = turning left. r=1.00";
+CM_ SG_ 35 YAW_RATE_2 "A second copy of YAW_RATE";
+CM_ BO_ 10 "Parking sensors, vehicle side, in cycles 1 and 5 of every 8 (odd); the even cycles carry other data. Started from Thomas' StarPilot DBC (4 of these 8). Each sensor is the distance in cm, 0 when off or nothing seen: with a laser meter at 49.9 cm the front ones read 46-48, and they changed by about as much as the laser when the car moved. Checked against the infotainment screen on 2026-12-26: about 30 cm shows red, 40-50 orange, 75 yellow. The screen shows them left to right as OUTER_LEFT, INNER_LEFT, INNER_RIGHT, OUTER_RIGHT.";
+CM_ SG_ 10 PARKING_SENSORS_ACTIVE "1 in Drive and Reverse, 0 in Park";
+CM_ SG_ 10 PARKING_SENSOR_WARNING "1 while reversing toward an obstacle, then 0";
+CM_ SG_ 10 FRONT_OUTER_LEFT "Thomas' PARKING_SENSOR_4";
+CM_ SG_ 10 REAR_INNER_LEFT "Thomas' PARKING_SENSOR_3";
+CM_ SG_ 10 REAR_INNER_RIGHT "Thomas' PARKING_SENSOR_2";
+CM_ SG_ 10 REAR_OUTER_LEFT "Thomas' PARKING_SENSOR_1";

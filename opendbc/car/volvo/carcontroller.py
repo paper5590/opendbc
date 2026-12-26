@@ -1,10 +1,14 @@
+import numpy as np
+
 from opendbc.can.packer import CANPacker
 from opendbc.car import Bus
+from opendbc.car.flexray_box import FlexRayBoxConfig, FlexRayBoxSession
 from opendbc.car.interfaces import CarControllerBase
-from opendbc.car.volvo.helpers import LCA3CounterSync
 from opendbc.car.volvo.live_testing import LiveTestingManager
 from opendbc.car.volvo.volvocan import create_lca_message, create_pscm_message, create_lca_3_message, create_lca_2_message, create_lca_4_message, create_lca_5_message, create_lca_6_message, create_lca_7_message, create_speed_message, create_speed_2_message, create_speed_3_message, create_0x1a_message, create_gear_position_message, create_egsm_message, create_pscm_related_message
-from opendbc.car.volvo.values import CarControllerParams
+from opendbc.car.volvo.values import CarControllerParams, FLEXRAY_BOX_CONFIG, VolvoFlags
+from opendbc.car.volvo.steering_limit import SteeringLimit
+from opendbc.car.volvo import headlight_lowering
 
 
 class CarController(CarControllerBase):
@@ -27,8 +31,8 @@ class CarController(CarControllerBase):
     # Counter management for PSCM_RELATED
     self.pscm_related_counter = None  # Will grab initial value from CarState
 
-    # Counter management for LCA_3 (pattern-based)
-    self.lca_3_counter_sync = LCA3CounterSync()
+    # Counter management for LCA_3
+    self.lca_3_counter = None  # Will grab initial value from CarState
 
     # Counter management for LCA_5 (formerly SPEED_1)
     self.lca_5_counter = None  # Will grab initial value from CarState
@@ -38,10 +42,36 @@ class CarController(CarControllerBase):
     self.lca_7_acc = 0  # Bresenham accumulator for 29 Hz
     self.lca_7_last_steer = 0 # used to calculate change in steer from last update
 
+    # LCA steering torque limit, the same value on both arms; see SteeringLimit
+    self.steering_limit = SteeringLimit()
+
+    # made on the first update: openpilot sets the alternativeExperience settings after this
+    self.flexray_box_session: FlexRayBoxSession | None = None
+    self.headlight_lowering = False
+
+  def _start_flexray_box(self, monitor) -> None:
+    config, setup = FLEXRAY_BOX_CONFIG, ()
+    self.headlight_lowering = bool(self.CP.alternativeExperience & headlight_lowering.ALT_EXP)
+    if self.headlight_lowering:
+      config = FlexRayBoxConfig(config.bus, config.routes + (headlight_lowering.ROUTE,))
+      setup = headlight_lowering.SETUP_COMMANDS
+      monitor.watch.add(headlight_lowering.TARGET)
+    self.flexray_box_session = FlexRayBoxSession(config, record=True, setup=setup)
+
   def update(self, CC, CS, now_nanos):
     CS.CC_frame = self.frame
     can_sends = []
     actuators = CC.actuators
+
+    # sent disengaged too: without it the box forwards no gas, cruise or blinkers
+    if self.CP.flags & VolvoFlags.FLEXRAY_BOX:
+      if self.flexray_box_session is None:
+        self._start_flexray_box(CS.flexray_box_monitor)
+      assert self.flexray_box_session is not None
+      can_sends.extend(self.flexray_box_session.update(self.frame, CS.flexray_box_monitor))
+      CS.flexray_recording = self.flexray_box_session.recording
+      if self.headlight_lowering and self.flexray_box_session.ready:
+        can_sends.extend(headlight_lowering.payloads(CS.flexray_box_monitor.watched, FLEXRAY_BOX_CONFIG.bus))
 
     # Detect disengagement
     if not CC.latActive and self.last_lat_active:
@@ -62,8 +92,22 @@ class CarController(CarControllerBase):
       # Get desired steering angle from controlsd (LatControlAngle)
       apply_angle = actuators.steeringAngleDeg  # degrees
 
+      # Cap |commanded - actual| to bound EPS fight torque during driver override.
+      # In normal driving the gap stays well under MAX_ERR_DEG so this is a no-op.
+      apply_angle = float(np.clip(
+        apply_angle,
+        CS.out.steeringAngleDeg - CarControllerParams.MAX_ERR_DEG,
+        CS.out.steeringAngleDeg + CarControllerParams.MAX_ERR_DEG,
+      ))
+
+      # Steering torque limit: full when openpilot steers alone, light while the driver steers
+      limit = self.steering_limit.update(lat_active, CS.out.steeringTorque)
+
+      # While the driver overrides, only lean slightly from the wheel toward the plan: a target far from the wheel
+      # doubled the driver's effort in a lane change. When they let go, return to the plan gradually.
+      apply_angle = self.steering_limit.aim(apply_angle, CS.out.steeringAngleDeg, CS.out.vEgo)
       if not CC.latActive:
-        apply_angle = CS.out.steeringAngleDeg  # Use current angle when inactive
+        apply_angle = CS.out.steeringAngleDeg
 
       # Override apply_angle from live testing config if provided
       if self.liveTestingConfig:
@@ -76,14 +120,18 @@ class CarController(CarControllerBase):
 
       # LCA - 0x58 - 100 Hz (angle-based)
       lca_overrides = self.liveTestingConfig.get('lca') if self.liveTestingConfig else None
-      can_sends.append(create_lca_message(self.packer, lat_active, apply_angle, CS.msg_lca, lca_overrides))
+      can_sends.append(create_lca_message(self.packer, lat_active, apply_angle, CS.msg_lca,
+                                          authority_pos=int(round(limit)),
+                                          authority_neg=-int(round(limit)),
+                                          overrides=lca_overrides))
       self.apply_angle_last = apply_angle
 
       # Check if PA hands-on-wheel spoof toggle is enabled (bit 7 of alternativeExperience)
       spoof_pa_hands_enabled = bool(self.CP.alternativeExperience & 128)
-      spoof_pa_hands = CS.pilot_assist_engaged and spoof_pa_hands_enabled
+      spoof_hands_on_wheel = lat_active or (CS.pilot_assist_engaged and spoof_pa_hands_enabled)
+
       # PSCM (bus 2 -> 0) - 0x16 - 100 Hz
-      can_sends.append(create_pscm_message(self.packer, lat_active, CS.msg_pscm, self.frame, spoof_pa_hands))
+      can_sends.append(create_pscm_message(self.packer, CS.msg_pscm, spoof_hands_on_wheel))
       # EGSM - 0x45 - 100 Hz
       #can_sends.append(create_egsm_message(self.packer, CS.msg_egsm))
 
@@ -103,11 +151,10 @@ class CarController(CarControllerBase):
     # 0x57 at ~66.67 Hz: send on 2 out of every 3 frames
     # Pattern: send on frame % 3 == 0 or 2, skip when frame % 3 == 1
     if self.frame % 3 != 1:  # → 2/3 * 100 Hz = 66.67 Hz
-      # Update counter with observed value, get counter to send
-      counter, is_synced = self.lca_3_counter_sync.update(CS.msg_lca_3['COUNTER_1'])
-      can_sends.append(create_lca_3_message(self.packer, lat_active, apply_angle, CS.msg_lca_3, counter))
-      #can_sends.append(create_0x1a_message(self.packer, CS.msg_0x1a))
-      pass
+      if self.lca_3_counter is None:
+        self.lca_3_counter = CS.msg_lca_3['COUNTER_1']
+      self.lca_3_counter = (self.lca_3_counter + 1) % 4
+      can_sends.append(create_lca_3_message(self.packer, lat_active, apply_angle, CS.msg_lca_3, self.lca_3_counter))
 
     # SPEED messages - 0x60, 0x68 - 50 Hz
     if self.frame % 2 == 0: # 50 Hz
