@@ -219,12 +219,12 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     self.assertEqual([c[1] for c in cmds[1:6]], [fb.CMD_CHANNEL_CONFIGURE] * 4 + [fb.CMD_INJECTOR_ENABLE])
     payloads = [s for s in sends if s[0] in range(0x700, 0x704)]
     self.assertGreater(len(payloads), 2 * 250)  # two per control frame once set up
-    self.assertEqual({hl.tilt(d) for _, d, _ in payloads}, {0x7A9 + 100})
+    self.assertEqual({hl.tilt(d) for _, d, _ in payloads}, {0x7A9 + hl.LEVELS[0]})
     self.assertTrue(all(hl.checksum_ok(d) for _, d, _ in payloads))
 
   def test_headlight_lowering_levels(self):
     """the highest level is allowed by the panda too (see _step)"""
-    for level, offset in ((2, 150), (3, 200)):
+    for level, offset in ((1, 50), (2, 75), (4, 125)):
       with self.subTest(level=level):
         self.setUp()
         self._lowering(level=level)

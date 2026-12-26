@@ -85,12 +85,12 @@ class TestPayloads(unittest.TestCase):
 
 class TestLevels(unittest.TestCase):
   def test_levels(self):
-    # the setting: off, low, medium, high
-    self.assertEqual(hl.LEVELS, (100, 150, 200))
+    # the setting: off, +50, +75, +100, +125. +125 is about 2.3% down in all on an XC40, inside the 2.5% the rules allow
+    self.assertEqual(hl.LEVELS, (50, 75, 100, 125))
 
   def test_level_travels_in_alternative_experience(self):
     self.assertEqual(hl.alt_exp(0), 0)
-    self.assertEqual(hl.alt_exp(1), hl.ALT_EXP)  # what "on" was, so it stays low
+    self.assertEqual(hl.alt_exp(1), hl.ALT_EXP)
     for level, offset in enumerate(hl.LEVELS, 1):
       self.assertTrue(hl.alt_exp(level) & hl.ALT_EXP)
       self.assertEqual(hl.offset(hl.alt_exp(level) | 64 | 256), offset)
@@ -98,7 +98,7 @@ class TestLevels(unittest.TestCase):
     self.assertEqual(hl.offset(hl.alt_exp(3) & ~hl.ALT_EXP), 0)  # the level bits alone don't lower anything
 
   def test_unknown_level_is_off(self):
-    self.assertEqual(hl.alt_exp(4), 0)
+    self.assertEqual(hl.alt_exp(5), 0)
     self.assertEqual(hl.alt_exp(-1), 0)
 
 

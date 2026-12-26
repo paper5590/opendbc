@@ -22,9 +22,10 @@ TRIGGER = 58          # the slot before it: the box arms a replacement at its en
 PHASES = 4
 PAYLOAD_ID_BASE = 0x700
 COUNTER_STEP = 2
-# tilt counts for the setting's low, medium and high. 100 is about 0.55 deg lower, like a first step on a manual levelling
-# wheel; 250 was about 1.7 deg. One person in the back seat is about +9
-LEVELS = (100, 150, 200)
+# tilt counts for the setting's choices. Measured on an XC40 (wide camera, beam edge on a wall 10.8 m away): each +50 is
+# about 0.3 deg lower, +100 about 0.55 deg. Its low beam points about 1.1% (0.65 deg) down from the factory, with the lamps
+# at 0.89 m, where the rules allow 0.5-2.5%: +125 is about 2.3% in all. One person in the back seat is about +9
+LEVELS = (50, 75, 100, 125)
 MAX_OFFSET = 400      # what the panda allows
 
 SOURCE_MASK_FR1 = 0x08   # the ECU side, VCU1
@@ -92,7 +93,7 @@ def offset(alternative_experience: int) -> int:
   """The tilt offset that alternativeExperience asks for, 0 = off"""
   if not alternative_experience & ALT_EXP:
     return 0
-  return LEVELS[min((alternative_experience >> LEVEL_SHIFT) & 3, len(LEVELS) - 1)]
+  return LEVELS[(alternative_experience >> LEVEL_SHIFT) & 3]
 
 
 def payloads(frames, bus: int, offset: int) -> list[tuple[int, bytes, int]]:
