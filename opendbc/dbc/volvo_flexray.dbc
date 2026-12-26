@@ -6,6 +6,11 @@ BO_ 14 VCU_STATUS_0E: 32 XXX
  SG_ DRIVING_NO_CRUISE : 22|1@0+ (1,0) [0|1] "" XXX
  SG_ CRUISE_ENABLED : 23|1@0+ (1,0) [0|1] "" XXX
 
+BO_ 59 VCU1_BODY_TILT: 32 XXX
+ SG_ CHECKSUM : 31|8@0+ (1,0) [0|255] "" XXX
+ SG_ COUNTER : 39|4@0+ (1,0) [0|14] "" XXX
+ SG_ BODY_TILT : 35|12@0+ (1,0) [0|4095] "" XXX
+
 BO_ 20 SWM: 32 XXX
  SG_ LEFT_SIGNAL_ACTIVE : 74|1@0+ (1,0) [0|1] "" XXX
  SG_ RIGHT_SIGNAL_ACTIVE : 75|1@0+ (1,0) [0|1] "" XXX
@@ -17,3 +22,8 @@ BO_ 28 VCU_STATUS_1C: 32 XXX
 
 CM_ SG_ 20 LEFT_SIGNAL_ACTIVE "Steady for the whole indication";
 CM_ SG_ 20 RIGHT_SIGNAL_ACTIVE "Steady for the whole indication";
+
+CM_ BO_ 59 "From VCU1 (ECU side of the box), every 5 ms cycle: the body pitch it gets from the height sensors, which the headlight levelling follows. FlexRay frame 14 carries the same value (bits 36-47, signed, about 2014 lower). The car's IMU is FlexRay frame 35 from SRS in odd cycles, copied to CAN 0x90, 0x92 and 0x97 (volvo_mid_1.dbc).";
+CM_ SG_ 59 BODY_TILT "Higher = nose up. One person in the back seat is about +9; hard braking about -60, full throttle about +100. Raising it by 200 lowered the low beam about 0.5 deg as the windscreen camera saw it on a door about 2 m away (more at the lamp), and it stops lowering at about +400 (see opendbc/car/volvo/headlight_lowering.py).";
+CM_ SG_ 59 CHECKSUM "CRC-8, polynomial 0x1D, over bytes 5 and 4, XOR a value per counter: see headlight_lowering.py";
+CM_ SG_ 59 COUNTER "0 to 14, about once per 2 cycles";
