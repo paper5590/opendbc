@@ -33,6 +33,15 @@
 #define VOLVO_SPA_ECM_1               0x25U   // RX accelerator pedal position
 #define VOLVO_SPA_BUS1_CRUISE_CONTROL 0x349U  // RX cruise control state
 
+// SPEED (0x60) is raw counts in the DBC. Measured against GPS ground speed on two
+// harnesses: implied LSB 0.0039736 and 0.0039792 m/s.
+#define VOLVO_SPEED_TO_MS 0.003977
+
+// LCA (0x58) byte 4, LCA_RATE_OF_CHANGE: how fast the PSCM may move the wheel while LCA is enabled
+// (byte 0 bit 3, LCA_ENABLE_INV, is 0). openpilot sends 80 (about 25 deg/s); the stock frame has
+// LCA disabled and 251 here.
+#define VOLVO_LCA_RATE_OF_CHANGE_MAX 80U
+
 
 // CAN bus definitions for Volvo
 // Using same naming as carstate.py for consistency: main, pt, party
@@ -40,12 +49,11 @@
 #define VOLVO_PT_BUS      1U  // Bus.pt - VCU1 ECM side (where ECM is)
 #define VOLVO_PARTY_BUS   2U  // Bus.party - VCU PSCM/BCM2 side (BCM2, SAS, EGSM, PSCM, where LCA is sent to)
 
-// Runtime addresses set by volvo_init based on safetyParam
-static uint16_t volvo_bus1_speed_addr;
-static uint16_t volvo_ecm_1_addr;
-static uint16_t volvo_bus1_cruise_control_addr;
-
 static void volvo_rx_hook(const CANPacket_t *msg) {
+  // PT bus addresses depend on the platform, set by volvo_init from safetyParam
+  const uint16_t volvo_ecm_1_addr = safety_setup.volvo_spa ? VOLVO_SPA_ECM_1 : VOLVO_CMA_ECM_1;
+  const uint16_t volvo_bus1_cruise_control_addr = safety_setup.volvo_spa ? VOLVO_SPA_BUS1_CRUISE_CONTROL : VOLVO_CMA_BUS1_CRUISE_CONTROL;
+
   // Basic vehicle state monitoring - very relaxed implementation
 
   // Main bus (bus 0) messages
@@ -57,42 +65,38 @@ static void volvo_rx_hook(const CANPacket_t *msg) {
       //bool brake_a = !((msg->data[5] >> 7) & 1U); // Raw bit, active low (DBC inverts it)
       bool brake_b = (msg->data[5] >> 6) & 1U; // Raw bit, active high
       //brake_pressed = brake_a || brake_b;
-      brake_pressed = brake_b;
+      safety.brake_pressed = brake_b;
+    }
+
+    // Vehicle speed from the main bus, matching carstate.py. The PT bus carries a
+    // speed message too, but which car bus lands on PT is harness-dependent and its
+    // scaling differs per PT DBC, so both sides read the main bus instead.
+    // DBC: SG_ SPEED : 6|15@0+ (1,0) - raw counts, scaled here
+    if (msg->addr == VOLVO_SPEED) {
+      uint16_t speed_raw = ((msg->data[0] & 0x7FU) << 8) | msg->data[1];
+      float speed = speed_raw * VOLVO_SPEED_TO_MS;
+      safety.vehicle_moving = speed > 0.1;
+      UPDATE_VEHICLE_SPEED(speed);
     }
   }
 
   // PT bus (bus 1) messages
   if (msg->bus == VOLVO_PT_BUS) {
     if (msg->addr == volvo_ecm_1_addr) {
-      if (volvo_ecm_1_addr == VOLVO_CMA_ECM_1) {
+      if (!safety_setup.volvo_spa) {
         // CMA: SG_ ACCELERATOR_PEDAL_POS : 31|8@0+ (1,0) [0|255]
         uint8_t gas_pedal_position = msg->data[3];
-        gas_pressed = gas_pedal_position > 21; // 20 baseline + 1 tolerance
+        safety.gas_pressed = gas_pedal_position > 21; // 20 baseline + 1 tolerance
       } else {
         // SPA: SG_ ACCELERATOR_PEDAL_POS : 6|15@0+ (0.00390625,0) [0|32767] "%"
         uint16_t gas_raw = ((msg->data[0] & 0x7FU) << 8) | msg->data[1];
-        gas_pressed = (gas_raw * 0.00390625) > 1.0; // > 1%
-      }
-    }
-
-    // Update vehicle speed from BUS1_SPEED
-    if (msg->addr == volvo_bus1_speed_addr) {
-      if (volvo_bus1_speed_addr == VOLVO_CMA_BUS1_SPEED) {
-        // CMA: SG_ BUS1_SPEED : 23|16@0+ (0.01886,0) [0|65535] "m/s"
-        uint16_t speed_raw = ((msg->data[2] & 0xFFU) << 8) | msg->data[3];
-        vehicle_moving = (speed_raw * 0.01886) > 0.1;
-        UPDATE_VEHICLE_SPEED(speed_raw * 0.01886);
-      } else {
-        // SPA: SG_ BUS1_SPEED : 6|15@0+ (0.0044704,0) [0|32767] "m/s"
-        uint16_t speed_raw = ((msg->data[0] & 0x7FU) << 8) | msg->data[1];
-        vehicle_moving = (speed_raw * 0.0044704) > 0.1;
-        UPDATE_VEHICLE_SPEED(speed_raw * 0.0044704);
+        safety.gas_pressed = (gas_raw * 0.00390625) > 1.0; // > 1%
       }
     }
 
     if (msg->addr == volvo_bus1_cruise_control_addr) {
       bool cruise_enabled;
-      if (volvo_bus1_cruise_control_addr == VOLVO_CMA_BUS1_CRUISE_CONTROL) {
+      if (!safety_setup.volvo_spa) {
         // CMA: SG_ CRUISE_CONTROL_ENABLED : 56|1@0+ and CRUISE_CONTROL_ENABLED_IDLE_TRAFFIC : 57|1@0+
         cruise_enabled = ((msg->data[7] & 1U) || (msg->data[7] & 2U));
       } else {
@@ -124,7 +128,7 @@ static void volvo_rx_hook(const CANPacket_t *msg) {
       // carstate.py uses abs(DRIVER_INPUT_DEVIATION) for steering torque and pressed detection
       // Bit position 47, 8 bits, signed
       int driver_input = msg->data[5];
-      update_sample(&torque_driver, driver_input);
+      update_sample(&safety.torque_driver, driver_input);
       // The following might not be right, probably needs to be re-made, tests don't catch any inconsistencies with CarState (no checks are made)
       /*uint8_t byte0_masked = msg->data[0] & 0x7F;   // keep only lower 7 bits
       uint16_t combined = ((uint16_t)byte0_masked << 8) | msg->data[1];
@@ -137,55 +141,78 @@ static bool volvo_tx_hook(const CANPacket_t *msg) {
   bool tx = true;
 
   // Very relaxed safety policy - only basic frame ID checks
+  // NOTE: the wrong-bus rejections below are unreachable defense-in-depth:
+  // safety_tx_hook() only calls this hook after the message passes the
+  // VOLVO_TX_MSGS allowlist, which already pins each TX address to a single
+  // bus (and VOLVO_DRIVER_INPUT/VOLVO_SAS are not TX'able on any bus).
+  // Hence the GCOV_EXCL markers, following the defaults.h convention.
+  // test_volvo.py's test_tx_hook_wrong_bus_blocked pins down the blocked
+  // wrong-bus TX behavior at the safety_tx_hook() level.
   if (msg->addr == VOLVO_LCA_STEER) {
     // LCA message flows: VCU1 (main bus) -> PSCM (party bus)
     // We're acting as VCU1, so we send LCA message to party bus (bus 2)
+    // GCOV_EXCL_START
+    // Unreachable by design (allowlist pins VOLVO_LCA_STEER to the party bus)
     if (msg->bus != VOLVO_PARTY_BUS) {
       tx = false;  // Wrong bus
+    }
+    // GCOV_EXCL_STOP
+
+    // an enabled LCA frame may not ask for a faster steering rate than openpilot's
+    const bool lca_enabled = (msg->data[0] & 0x08U) == 0U;
+    if (lca_enabled && (msg->data[4] > VOLVO_LCA_RATE_OF_CHANGE_MAX)) {
+      tx = false;
     }
   }
 
   if (msg->addr == VOLVO_PSCM) {
     // PSCM message: we relay from party bus (bus 2) to main bus (bus 0)
     // So we TX on main bus (bus 0)
+    // GCOV_EXCL_START
+    // Unreachable by design (allowlist pins VOLVO_PSCM to the main bus)
     if (msg->bus != VOLVO_MAIN_BUS) {
       tx = false;  // Wrong bus
     }
+    // GCOV_EXCL_STOP
   }
 
   if (msg->addr == VOLVO_DRIVER_INPUT) {
     // Driver input message: we relay from party bus (bus 2) to main bus (bus 0)
     // So we TX on main bus (bus 0)
+    // GCOV_EXCL_START
+    // Unreachable by design (VOLVO_DRIVER_INPUT is not in VOLVO_TX_MSGS)
     if (msg->bus != VOLVO_MAIN_BUS) {
       tx = false;  // Wrong bus
     }
   }
+  // GCOV_EXCL_STOP
 
   if (msg->addr == VOLVO_SAS) {
     // SAS message: we relay from party bus (bus 2) to main bus (bus 0)
     // So we TX on main bus (bus 0)
+    // GCOV_EXCL_START
+    // Unreachable by design (VOLVO_SAS is not in VOLVO_TX_MSGS)
     if (msg->bus != VOLVO_MAIN_BUS) {
       tx = false;  // Wrong bus
     }
   }
+  // GCOV_EXCL_STOP
 
   if (msg->addr == VOLVO_LCA_2) {
     // LCA_2 -> PSCM
+    // GCOV_EXCL_START
+    // Unreachable by design (allowlist pins VOLVO_LCA_2 to the party bus)
     if (msg->bus != VOLVO_PARTY_BUS) {
       tx = false;  // Wrong bus
     }
+    // GCOV_EXCL_STOP
   }
 
   return tx;
 }
 
 static safety_config volvo_init(uint16_t param) {
-  bool spa = (param & VOLVO_FLAG_SPA);
-
-  // Set PT bus addresses based on platform
-  volvo_bus1_speed_addr = spa ? VOLVO_SPA_BUS1_SPEED : VOLVO_CMA_BUS1_SPEED;
-  volvo_ecm_1_addr = spa ? VOLVO_SPA_ECM_1 : VOLVO_CMA_ECM_1;
-  volvo_bus1_cruise_control_addr = spa ? VOLVO_SPA_BUS1_CRUISE_CONTROL : VOLVO_CMA_BUS1_CRUISE_CONTROL;
+  safety_setup.volvo_spa = GET_FLAG(param, VOLVO_FLAG_SPA);
 
   // Define allowed TX messages - very permissive
   static const CanMsg VOLVO_TX_MSGS[] = {
@@ -206,9 +233,8 @@ static safety_config volvo_init(uint16_t param) {
   };
 
   // Define RX checks - PT bus addresses depend on CMA vs SPA
-  static RxCheck volvo_rx_checks_cma[] = {
+  static const RxCheck volvo_rx_checks_cma[] = {
     {.msg = {{VOLVO_GEAR_POSITION, VOLVO_MAIN_BUS, 8, 40U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{VOLVO_CMA_BUS1_SPEED, VOLVO_PT_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{VOLVO_LCA_2, VOLVO_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{VOLVO_LCA_4, VOLVO_MAIN_BUS, 8, 29U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{VOLVO_LCA_6, VOLVO_MAIN_BUS, 8, 25U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
@@ -227,9 +253,8 @@ static safety_config volvo_init(uint16_t param) {
     {.msg = {{VOLVO_PSCM_RELATED, VOLVO_PARTY_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
   };
 
-  static RxCheck volvo_rx_checks_spa[] = {
+  static const RxCheck volvo_rx_checks_spa[] = {
     {.msg = {{VOLVO_GEAR_POSITION, VOLVO_MAIN_BUS, 8, 40U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{VOLVO_SPA_BUS1_SPEED, VOLVO_PT_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{VOLVO_LCA_2, VOLVO_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{VOLVO_LCA_4, VOLVO_MAIN_BUS, 8, 29U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{VOLVO_LCA_6, VOLVO_MAIN_BUS, 8, 25U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
@@ -248,7 +273,7 @@ static safety_config volvo_init(uint16_t param) {
     {.msg = {{VOLVO_PSCM_RELATED, VOLVO_PARTY_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
   };
 
-  if (spa) {
+  if (safety_setup.volvo_spa) {
     return BUILD_SAFETY_CFG(volvo_rx_checks_spa, VOLVO_TX_MSGS);
   }
   return BUILD_SAFETY_CFG(volvo_rx_checks_cma, VOLVO_TX_MSGS);
