@@ -232,17 +232,6 @@ class TestVolvoFlexRayBox(unittest.TestCase):
         self.assertGreater(len(payloads), 2 * 250)
         self.assertEqual({hl.tilt(d) for _, d, _ in payloads}, {0x7A9 + offset})
 
-  def test_headlight_lowering_holds_the_flicker(self):
-    """VCU1's tilt flickers by a count: the payloads stay steady, and the panda allows them (see _step)"""
-    self._lowering()
-    payloads = []
-    for i in range(300):
-      self.tilt59 = 0x7A9 - (i % 3 == 1)  # starts at 0x7A9
-      self._step()
-      payloads += [s for s in self.sends if s[0] in range(0x700, 0x704)]
-    self.assertGreater(len(payloads), 2 * 250)
-    self.assertEqual({hl.tilt(d) for _, d, _ in payloads}, {0x7A9 + hl.LEVELS[0]})
-
   def test_headlight_lowering_stops_without_vcu1_frames(self):
     self._lowering()
     self._sent(100)

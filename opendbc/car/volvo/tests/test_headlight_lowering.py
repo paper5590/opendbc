@@ -83,52 +83,6 @@ class TestPayloads(unittest.TestCase):
     self.assertTrue(all(0 < offset <= hl.MAX_OFFSET for offset in hl.LEVELS))
 
 
-class TestTiltHold(unittest.TestCase):
-  """VCU1's tilt flickers by a count all the time; passed on lowered, the levelling keeps correcting (a motor noise
-  every few seconds). The hold passes on real changes only"""
-  def test_flicker_is_held(self):
-    hold = hl.TiltHold()
-    out = {hold.update(t) for t in [1965, 1964, 1965, 1965, 1964] * 100}
-    self.assertEqual(out, {1965})
-
-  def test_a_bigger_change_goes_through_at_once(self):
-    hold = hl.TiltHold()
-    hold.update(1965)
-    self.assertEqual(hold.update(1965 + hl.HOLD_STEP), 1965 + hl.HOLD_STEP)
-    self.assertEqual(hold.update(1965), 1965)
-
-  def test_a_steady_one_count_change_goes_through_after_a_while(self):
-    hold = hl.TiltHold()
-    hold.update(1965)
-    out = [hold.update(1966) for _ in range(hl.HOLD_FRAMES)]
-    self.assertEqual(out[:-1], [1965] * (hl.HOLD_FRAMES - 1))
-    self.assertEqual(out[-1], 1966)
-
-  def test_flicker_restarts_the_wait(self):
-    hold = hl.TiltHold()
-    hold.update(1965)
-    for _ in range(3):
-      for _ in range(hl.HOLD_FRAMES - 1):
-        hold.update(1966)
-      self.assertEqual(hold.update(1965), 1965)
-    self.assertEqual(hold.update(1966), 1965)
-
-  def test_payloads_use_the_held_tilt(self):
-    hold = hl.TiltHold()
-    flicker = [GENUINE[0], with_checksum(bytes.fromhex("000047d707a80000")), GENUINE[1]]  # tilt 0x7A9, 0x7A8, 0x7A9
-    tilts = set()
-    for i, frame in enumerate(flicker * 4):
-      sends = hl.payloads([genuine(i, frame)], bus=1, offset=100, hold=hold)
-      tilts |= {hl.tilt(d) for _, d, _ in sends}
-      self.assertTrue(all(hl.checksum_ok(d) for _, d, _ in sends))
-    self.assertEqual(tilts, {0x7A9 + 100})
-
-  def test_payload_with_a_given_tilt(self):
-    out = hl.build_payload(GENUINE[0], 100, base=0x7A8)
-    self.assertEqual(hl.tilt(out), 0x7A8 + 100)
-    self.assertTrue(hl.checksum_ok(out))
-
-
 class TestLevels(unittest.TestCase):
   def test_levels(self):
     # the setting: off, +50, +75, +100, +125. +125 is about 2.3% down in all on an XC40, inside the 2.5% the rules allow

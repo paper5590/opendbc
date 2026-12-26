@@ -27,8 +27,6 @@ COUNTER_STEP = 2
 # at 0.89 m, where the rules allow 0.5-2.5%: +125 is about 2.3% in all. One person in the back seat is about +9
 LEVELS = (50, 75, 100, 125)
 MAX_OFFSET = 400      # what the panda allows
-HOLD_STEP = 2         # a tilt change this big goes through at once
-HOLD_FRAMES = 200     # a smaller one once it has lasted this many frames 59 in a row (1 s)
 
 SOURCE_MASK_FR1 = 0x08   # the ECU side, VCU1
 DIRECTION_TO_FR2 = 1     # replace what goes to the vehicle side
@@ -62,31 +60,11 @@ def checksum_ok(frame: bytes) -> bool:
   return len(frame) >= 8 and counter(frame) < COUNTER_MAX and frame[3] == crc8_1d((frame[5], frame[4])) ^ CRC_XOR[counter(frame)]
 
 
-class TiltHold:
-  """VCU1's tilt flickers by a count all the time. The levelling ignores that at its normal aim, but passed on lowered
-  it keeps correcting: a motor noise every few seconds. This passes on real changes only: HOLD_STEP or more at once,
-  smaller ones once they last HOLD_FRAMES. The panda still checks each payload against the latest genuine tilt."""
-  def __init__(self):
-    self.held: int | None = None
-    self.frames = 0  # how long the genuine tilt has been off the held one
-
-  def update(self, genuine_tilt: int) -> int:
-    if self.held is None or abs(genuine_tilt - self.held) >= HOLD_STEP:
-      self.held, self.frames = genuine_tilt, 0
-    elif genuine_tilt == self.held:
-      self.frames = 0
-    else:
-      self.frames += 1
-      if self.frames >= HOLD_FRAMES:
-        self.held, self.frames = genuine_tilt, 0
-    return self.held
-
-
-def build_payload(genuine: bytes, offset: int, base: int | None = None) -> bytes:
-  """The first 8 bytes of frame 59 for 4 cycles later: base (the genuine tilt by default) + offset, counter +
-  COUNTER_STEP, new checksum. The box takes the rest from the genuine frame"""
+def build_payload(genuine: bytes, offset: int) -> bytes:
+  """The first 8 bytes of frame 59 for 4 cycles later: tilt + offset, counter + COUNTER_STEP, new checksum. The box
+  takes the rest from the genuine frame"""
   out = bytearray(genuine[:8])
-  value = min(max((tilt(genuine) if base is None else base) + offset, 0), 0xFFF)
+  value = min(max(tilt(genuine) + offset, 0), 0xFFF)
   out[4] = (((counter(genuine) + COUNTER_STEP) % COUNTER_MAX) << 4) | (value >> 8)
   out[5] = value & 0xFF
   out[3] = crc8_1d((out[5], out[4])) ^ CRC_XOR[out[4] >> 4]
@@ -118,11 +96,11 @@ def offset(alternative_experience: int) -> int:
   return LEVELS[(alternative_experience >> LEVEL_SHIFT) & 3]
 
 
-def payloads(frames, bus: int, offset: int, hold: TiltHold | None = None) -> list[tuple[int, bytes, int]]:
+def payloads(frames, bus: int, offset: int) -> list[tuple[int, bytes, int]]:
   """frames: forwarded frame 59 since the last control frame, as (source, cycle, data). One payload per channel, from its
   latest genuine frame: an older one would be for a cycle that has passed"""
-  latest: dict[int, tuple[bytes, int | None]] = {}
+  latest: dict[int, bytes] = {}
   for source, cycle, data in frames:
     if source == fb.SRC_ECU and checksum_ok(data):
-      latest[cycle % PHASES] = (data, None if hold is None else hold.update(tilt(data)))
-  return [(PAYLOAD_ID_BASE + phase, build_payload(data, offset, base), bus) for phase, (data, base) in latest.items()]
+      latest[cycle % PHASES] = data
+  return [(PAYLOAD_ID_BASE + phase, build_payload(data, offset), bus) for phase, data in latest.items()]
