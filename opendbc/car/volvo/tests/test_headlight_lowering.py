@@ -64,23 +64,42 @@ class TestBoxSetup(unittest.TestCase):
 
 class TestPayloads(unittest.TestCase):
   def test_one_payload_per_phase_from_the_latest_frame(self):
-    sends = hl.payloads([genuine(5, GENUINE[0]), genuine(6, GENUINE[1]), genuine(9, GENUINE[2])], bus=1)
+    sends = hl.payloads([genuine(5, GENUINE[0]), genuine(6, GENUINE[1]), genuine(9, GENUINE[2])], bus=1, offset=150)
     self.assertEqual(sorted(a for a, _, _ in sends), [0x701, 0x702])
     by_id = {a: d for a, d, _ in sends}
     self.assertEqual(hl.counter(by_id[0x701]), 4)  # from cycle 9, counter 2, not cycle 5
-    self.assertEqual(hl.tilt(by_id[0x701]), 0x7A9 + hl.OFFSET)
+    self.assertEqual(hl.tilt(by_id[0x701]), 0x7A9 + 150)
     self.assertTrue(all(b == 1 and len(d) == 8 for _, d, b in sends))
 
   def test_only_frames_from_vcu1(self):
-    self.assertEqual(hl.payloads([genuine(4, source=fb.SRC_VEHICLE), genuine(4, source=fb.SRC_BYPASS)], bus=1), [])
+    self.assertEqual(hl.payloads([genuine(4, source=fb.SRC_VEHICLE), genuine(4, source=fb.SRC_BYPASS)], bus=1, offset=100), [])
 
   def test_bad_checksum_skipped(self):
     frame = bytearray(GENUINE[0])
     frame[3] ^= 0xFF
-    self.assertEqual(hl.payloads([genuine(4, bytes(frame))], bus=1), [])
+    self.assertEqual(hl.payloads([genuine(4, bytes(frame))], bus=1, offset=100), [])
 
-  def test_offset_is_within_the_panda_limit(self):
-    self.assertTrue(0 < hl.OFFSET <= hl.MAX_OFFSET)
+  def test_offsets_are_within_the_panda_limit(self):
+    self.assertTrue(all(0 < offset <= hl.MAX_OFFSET for offset in hl.LEVELS))
+
+
+class TestLevels(unittest.TestCase):
+  def test_levels(self):
+    # the setting: off, +50, +75, +100, +125. +125 is about 2.3% down in all on an XC40, inside the 2.5% the rules allow
+    self.assertEqual(hl.LEVELS, (50, 75, 100, 125))
+
+  def test_level_travels_in_alternative_experience(self):
+    self.assertEqual(hl.alt_exp(0), 0)
+    self.assertEqual(hl.alt_exp(1), hl.ALT_EXP)
+    for level, offset in enumerate(hl.LEVELS, 1):
+      self.assertTrue(hl.alt_exp(level) & hl.ALT_EXP)
+      self.assertEqual(hl.offset(hl.alt_exp(level) | 64 | 256), offset)
+    self.assertEqual(hl.offset(0), 0)
+    self.assertEqual(hl.offset(hl.alt_exp(3) & ~hl.ALT_EXP), 0)  # the level bits alone don't lower anything
+
+  def test_unknown_level_is_off(self):
+    self.assertEqual(hl.alt_exp(5), 0)
+    self.assertEqual(hl.alt_exp(-1), 0)
 
 
 if __name__ == "__main__":

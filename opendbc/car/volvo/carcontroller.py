@@ -47,13 +47,13 @@ class CarController(CarControllerBase):
 
     # made on the first update: openpilot sets the alternativeExperience settings after this
     self.flexray_box_session: FlexRayBoxSession | None = None
-    self.headlight_lowering = False
+    self.headlight_lowering = 0
 
   def _start_flexray_box(self, monitor) -> None:
     config, setup = FLEXRAY_BOX_CONFIG, ()
-    self.headlight_lowering = bool(self.CP.alternativeExperience & headlight_lowering.ALT_EXP)
+    self.headlight_lowering = headlight_lowering.offset(self.CP.alternativeExperience)  # tilt counts, 0 = off
     if self.headlight_lowering:
-      config = FlexRayBoxConfig(config.bus, config.routes + (headlight_lowering.ROUTE,))
+      config = FlexRayBoxConfig(config.bus, config.routes + (headlight_lowering.ROUTE,), config.data_rate)
       setup = headlight_lowering.SETUP_COMMANDS
       monitor.watch.add(headlight_lowering.TARGET)
     self.flexray_box_session = FlexRayBoxSession(config, record=True, setup=setup)
@@ -71,7 +71,7 @@ class CarController(CarControllerBase):
       can_sends.extend(self.flexray_box_session.update(self.frame, CS.flexray_box_monitor))
       CS.flexray_recording = self.flexray_box_session.recording
       if self.headlight_lowering and self.flexray_box_session.ready:
-        can_sends.extend(headlight_lowering.payloads(CS.flexray_box_monitor.watched, FLEXRAY_BOX_CONFIG.bus))
+        can_sends.extend(headlight_lowering.payloads(CS.flexray_box_monitor.watched, FLEXRAY_BOX_CONFIG.bus, self.headlight_lowering))
 
     # Detect disengagement
     if not CC.latActive and self.last_lat_active:

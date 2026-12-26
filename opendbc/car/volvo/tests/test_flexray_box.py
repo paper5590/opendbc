@@ -180,10 +180,10 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     # frames 14 (cruise), 28 (gas) and 20 (blinkers), every 4th cycle
     self.assertEqual(cmds, [fb.build_cmd(fb.CMD_SUBSCRIBE, 1, bytes([2, 3, 14, 0, 3, 0, 28, 0, 3, 0, 20, 0, 3, 0]))])
 
-  def _lowering(self, on=True):
+  def _lowering(self, on=True, level=1):
     self._start()
     if on:
-      self.CP.alternativeExperience |= hl.ALT_EXP  # the VolvoHeadlightLowering setting
+      self.CP.alternativeExperience |= hl.alt_exp(level)  # the VolvoHeadlightLowering setting
       self.safety.set_alternative_experience(self.CP.alternativeExperience)
     self.box_acks = True
     self.tilt59 = 0x7A9
@@ -194,6 +194,14 @@ class TestVolvoFlexRayBox(unittest.TestCase):
       self._step()
       out += self.sends
     return out
+
+  def test_asks_for_5m(self):
+    """once subscribed, the box is asked to run its link at 5 Mbit/s, which the panda allows (see _step)"""
+    self._start()
+    self.box_acks = True
+    cmds = [s[1] for s in self._sent(100) if s[0] == fb.CANID_CMD]
+    self.assertIn(fb.build_cmd(fb.CMD_SET_DATA_RATE, cmds.index(next(c for c in cmds if c[1] == fb.CMD_SET_DATA_RATE)) + 1,
+                               bytes([fb.DATA_RATE_5M])), cmds)
 
   def test_headlight_lowering_is_opt_in(self):
     self._lowering(on=False)
@@ -211,8 +219,18 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     self.assertEqual([c[1] for c in cmds[1:6]], [fb.CMD_CHANNEL_CONFIGURE] * 4 + [fb.CMD_INJECTOR_ENABLE])
     payloads = [s for s in sends if s[0] in range(0x700, 0x704)]
     self.assertGreater(len(payloads), 2 * 250)  # two per control frame once set up
-    self.assertEqual({hl.tilt(d) for _, d, _ in payloads}, {0x7A9 + hl.OFFSET})
+    self.assertEqual({hl.tilt(d) for _, d, _ in payloads}, {0x7A9 + hl.LEVELS[0]})
     self.assertTrue(all(hl.checksum_ok(d) for _, d, _ in payloads))
+
+  def test_headlight_lowering_levels(self):
+    """the highest level is allowed by the panda too (see _step)"""
+    for level, offset in ((1, 50), (2, 75), (4, 125)):
+      with self.subTest(level=level):
+        self.setUp()
+        self._lowering(level=level)
+        payloads = [s for s in self._sent(300) if s[0] in range(0x700, 0x704)]
+        self.assertGreater(len(payloads), 2 * 250)
+        self.assertEqual({hl.tilt(d) for _, d, _ in payloads}, {0x7A9 + offset})
 
   def test_headlight_lowering_stops_without_vcu1_frames(self):
     self._lowering()

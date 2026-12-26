@@ -2,7 +2,7 @@
 
 VCU1 sends the body tilt it gets from the height sensors in FlexRay frame 59 (bits 36-47, higher = nose up), and the
 headlight levelling follows it. The box replaces frame 59 on its way to the rest of the car with the same frame and the
-tilt raised by OFFSET, so the levelling aims the low beam lower. Measured on an XC40 with the camera and a laser meter
+tilt raised by one of LEVELS, so the levelling aims the low beam lower. Measured on an XC40 with the camera and a laser meter
 (about +-25%): +100 about 0.55 deg, +250 about 1.7 deg, +400 about 2.6 deg. Low beams normally point about 1 deg down.
 
 Frame 59 is sent in every 5 ms cycle. The box replaces a frame with a payload built from the genuine frame of the same
@@ -14,14 +14,18 @@ import struct
 
 from opendbc.car import flexray_box as fb
 
-ALT_EXP = 512  # bit 9 of alternativeExperience, the VolvoHeadlightLowering setting
+ALT_EXP = 512  # bit 9 of alternativeExperience: the VolvoHeadlightLowering setting is on
+LEVEL_SHIFT = 10  # bits 10-11: which level, 0 = the first
 
 TARGET = 59
 TRIGGER = 58          # the slot before it: the box arms a replacement at its end
 PHASES = 4
 PAYLOAD_ID_BASE = 0x700
 COUNTER_STEP = 2
-OFFSET = 100          # tilt counts, about 0.55 deg lower, like a first step on a manual levelling wheel. One person in the back seat is about +9
+# tilt counts for the setting's choices. Measured on an XC40 (wide camera, beam edge on a wall 10.8 m away): each +50 is
+# about 0.3 deg lower, +100 about 0.55 deg. Its low beam points about 1.1% (0.65 deg) down from the factory, with the lamps
+# at 0.89 m, where the rules allow 0.5-2.5%: +125 is about 2.3% in all. One person in the back seat is about +9
+LEVELS = (50, 75, 100, 125)
 MAX_OFFSET = 400      # what the panda allows
 
 SOURCE_MASK_FR1 = 0x08   # the ECU side, VCU1
@@ -78,11 +82,25 @@ SETUP_COMMANDS = tuple((fb.CMD_CHANNEL_CONFIGURE, channel_configure_args(p)) for
                  ((fb.CMD_INJECTOR_ENABLE, b"\x01"),)
 
 
-def payloads(frames, bus: int) -> list[tuple[int, bytes, int]]:
+def alt_exp(level: int) -> int:
+  """The alternativeExperience bits for the VolvoHeadlightLowering setting: 0 = off, 1-3 = LEVELS"""
+  if not 1 <= level <= len(LEVELS):
+    return 0
+  return ALT_EXP | ((level - 1) << LEVEL_SHIFT)
+
+
+def offset(alternative_experience: int) -> int:
+  """The tilt offset that alternativeExperience asks for, 0 = off"""
+  if not alternative_experience & ALT_EXP:
+    return 0
+  return LEVELS[(alternative_experience >> LEVEL_SHIFT) & 3]
+
+
+def payloads(frames, bus: int, offset: int) -> list[tuple[int, bytes, int]]:
   """frames: forwarded frame 59 since the last control frame, as (source, cycle, data). One payload per channel, from its
   latest genuine frame: an older one would be for a cycle that has passed"""
   latest: dict[int, bytes] = {}
   for source, cycle, data in frames:
     if source == fb.SRC_ECU and checksum_ok(data):
       latest[cycle % PHASES] = data
-  return [(PAYLOAD_ID_BASE + phase, build_payload(data, OFFSET), bus) for phase, data in latest.items()]
+  return [(PAYLOAD_ID_BASE + phase, build_payload(data, offset), bus) for phase, data in latest.items()]

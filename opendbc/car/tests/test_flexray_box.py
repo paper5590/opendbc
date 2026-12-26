@@ -11,6 +11,16 @@ class TestProtocol(unittest.TestCase):
   def test_crc8_check_value(self):
     self.assertEqual(fb.crc8_j1850(b"123456789"), 0x4B)
 
+  def test_heartbeat_data_rate(self):
+    hb = fb.parse_heartbeat(fb.build_heartbeat(3, data_rate=fb.DATA_RATE_5M))
+    assert hb is not None
+    self.assertEqual((hb.counter, hb.data_rate), (3, fb.DATA_RATE_5M))
+    self.assertEqual(fb.parse_heartbeat(fb.build_heartbeat()).data_rate, fb.DATA_RATE_2M)
+
+  def test_forward_time_faster_at_5m(self):
+    self.assertLess(fb.forward_time_us(32, fb.DATA_RATE_5M), fb.forward_time_us(32))
+    self.assertEqual(fb.forward_time_us(32), fb.forward_time_us(32, fb.DATA_RATE_2M))
+
   def test_heartbeat(self):
     good = fb.build_heartbeat(5, forward_all=True)
     hb = fb.parse_heartbeat(good)
@@ -44,9 +54,10 @@ class TestProtocol(unittest.TestCase):
 
 class Box:
   """The box's side of the link, as far as the session depends on it"""
-  def __init__(self, setup=()):
-    self.monitor, self.session = fb.FlexRayBoxMonitor(BUS), fb.FlexRayBoxSession(CONFIG, setup=setup)
+  def __init__(self, setup=(), config=CONFIG):
+    self.monitor, self.session = fb.FlexRayBoxMonitor(BUS), fb.FlexRayBoxSession(config, setup=setup)
     self.frame, self.counter = 0, 0
+    self.rate, self.switches = fb.DATA_RATE_2M, True  # the box switches its link rate when asked
     self.alive, self.forwarding, self.forward_all = True, True, False
     self.ack_status: int | None = fb.ACK_OK
     self.replies = []
@@ -57,7 +68,7 @@ class Box:
     for _ in range(n):
       rx, self.replies = self.replies, []
       if self.alive and self.frame % 10 == 0:
-        rx.append((fb.CANID_HEARTBEAT, fb.build_heartbeat(self.counter, forward_all=self.forward_all), BUS))
+        rx.append((fb.CANID_HEARTBEAT, fb.build_heartbeat(self.counter, forward_all=self.forward_all, data_rate=self.rate), BUS))
         self.counter += 1
       if self.alive and self.forwarding:
         rx.append((fb.forward_id(fb.SRC_ECU, 14, 0), bytes(32), BUS))
@@ -72,6 +83,8 @@ class Box:
           self.last_cmd = dat
           if self.alive and self.ack_status is not None:
             self.replies.append((fb.CANID_CMD_ACK, bytes([dat[1], dat[2], self.ack_status]), BUS))
+            if dat[1] == fb.CMD_SET_DATA_RATE and self.ack_status == fb.ACK_OK and self.switches:
+              self.rate = dat[4]
       self.frame += 1
     return cmds
 
@@ -182,6 +195,44 @@ class TestSetup(unittest.TestCase):
     self.assertTrue(box.session.ready)
 
 
+CONFIG_5M = fb.FlexRayBoxConfig(BUS, CONFIG.routes, data_rate=fb.DATA_RATE_5M)
+
+
+class TestDataRate(unittest.TestCase):
+  def test_stays_at_2m_by_default(self):
+    self.assertNotIn(fb.CMD_SET_DATA_RATE, [c for _, c in Box().step(1000)])
+
+  def test_asks_for_5m_once_set_up(self):
+    box = Box(SETUP, config=CONFIG_5M)
+    cmds = box.step(1000)
+    self.assertEqual([c for _, c in cmds], [fb.CMD_SUBSCRIBE, fb.CMD_CHANNEL_CONFIGURE, fb.CMD_INJECTOR_ENABLE, fb.CMD_SET_DATA_RATE])
+    self.assertEqual(box.last_cmd[4], fb.DATA_RATE_5M)
+    self.assertEqual(box.rate, fb.DATA_RATE_5M)
+
+  def test_no_command_while_the_panda_follows(self):
+    box = Box(config=CONFIG_5M)
+    cmds = box.step(10)
+    rate_frame = next(f for f, c in cmds if c == fb.CMD_SET_DATA_RATE)
+    box.forwarding = False  # makes the session want to subscribe again
+    later = box.step(300)
+    self.assertGreaterEqual(later[0][0] - rate_frame, fb.RATE_SETTLE)
+
+  def test_retries_when_the_box_falls_back_at_most_3_times(self):
+    box = Box(config=CONFIG_5M)
+    box.switches = False  # it acks, but stays at 2M (e.g. no BRS frame from the panda)
+    frames = [f for f, c in box.step(15000) if c == fb.CMD_SET_DATA_RATE]
+    self.assertEqual(len(frames), fb.RATE_MAX_ATTEMPTS)
+    self.assertTrue(all(b - a >= fb.RATE_RETRY_BACKOFF for a, b in zip(frames, frames[1:], strict=False)))
+
+  def test_asks_again_after_a_box_reboot(self):
+    box = Box(config=CONFIG_5M)
+    box.step(500)
+    self.assertEqual(box.rate, fb.DATA_RATE_5M)
+    box.counter, box.rate = 9, fb.DATA_RATE_2M  # reboot: back at 2M
+    self.assertIn(fb.CMD_SET_DATA_RATE, [c for _, c in box.step(500)])
+    self.assertEqual(box.rate, fb.DATA_RATE_5M)
+
+
 class TestWatch(unittest.TestCase):
   def test_watched_frames_since_the_last_update(self):
     monitor = fb.FlexRayBoxMonitor(BUS, watch={59})
@@ -200,8 +251,10 @@ class TestWatch(unittest.TestCase):
 
 class RecordingBox:
   """The firmware's side of recording: inventory pages, the subscription list, forwarding and the STATUS counters"""
-  def __init__(self, frames, record=True):
+  def __init__(self, frames, record=True, proto_minor=3):
     self.frames = frames  # frame ID -> (payload length, data cycles)
+    self.proto_minor = proto_minor  # 4: SUBSCRIBE strides
+    self.subscribes = 0
     self.monitor, self.session = fb.FlexRayBoxMonitor(BUS), fb.FlexRayBoxSession(CONFIG, record=record)
     self.frame = self.cycle = self.counter = 0
     self.alive, self.supported, self.link_loss, self.box_loss = True, True, 0, 0
@@ -214,8 +267,13 @@ class RecordingBox:
     status, reply = 0, b""
     if cmd == fb.CMD_SUBSCRIBE:
       assert args[0] in (2, 3) and args[1] <= 14 and len(args) == 2 + 4 * args[1]
-      entries = [(args[2 + 4 * i] | args[3 + 4 * i] << 8, args[4 + 4 * i], args[5 + 4 * i]) for i in range(args[1])]
+      self.subscribes += 1
+      entries = [[args[2 + 4 * i] | args[3 + 4 * i] << 8, args[4 + 4 * i], args[5 + 4 * i], 0] for i in range(args[1])]
       self.subs = (self.subs if args[0] == 3 else []) + entries
+      for n, e in enumerate(self.subs[len(self.subs) - len(entries):], len(self.subs) - len(entries)):
+        if e[1] & fb.SUB_STRIDE_FLAG:
+          assert self.proto_minor >= 4 and e[2] > 0
+          e[3] = n % e[2]  # staggered start
       assert len(self.subs) <= 64
     elif not self.supported:
       status = 3
@@ -235,12 +293,12 @@ class RecordingBox:
     for _ in range(n):
       rx, self.replies = self.replies, []
       if self.alive and self.frame % 10 == 0:
-        rx.append((fb.CANID_HEARTBEAT, fb.build_heartbeat(self.counter), BUS))
+        rx.append((fb.CANID_HEARTBEAT, fb.build_heartbeat(self.counter, proto_minor=self.proto_minor), BUS))
         self.counter += 1
       for _ in range(2 if self.alive else 0):  # 5 ms FlexRay cycles
         cycle_us = 0.
         for i, (length, data_cycles) in self.frames.items():
-          if not (data_cycles >> self.cycle) & 1 or not any(i == s[0] and self.cycle & s[1] == s[2] for s in self.subs):
+          if not (data_cycles >> self.cycle) & 1 or not self._subscribed(i):
             continue
           if self.box_loss and (self.sent + self.dropped) % self.box_loss == 0:
             self.dropped += 1
@@ -263,6 +321,19 @@ class RecordingBox:
           self._command(dat)
       self.frame += 1
     return self.session.recording
+
+  def _subscribed(self, frame_id):
+    hit = False
+    for s in self.subs:
+      if s[0] != frame_id:
+        continue
+      if s[1] & fb.SUB_STRIDE_FLAG:
+        s[3] += 1
+        if s[3] >= s[2]:
+          s[3], hit = 0, True
+      else:
+        hit |= self.cycle & s[1] == s[2]
+    return hit
 
 
 class TestRecording(unittest.TestCase):
@@ -361,6 +432,69 @@ class TestRecording(unittest.TestCase):
     box.subs, box.sent, box.dropped, box.counter = [], 0, 0, box.counter + 5
     self.assertEqual(box.step(1000).state, "ok")
     self.assertEqual(len({i for f, i, _ in box.rx_log if f > 1900}), 32)
+
+
+class TestStrideRecording(unittest.TestCase):
+  """With a box that has SUBSCRIBE strides (protocol minor 4) and room for every frame: each frame every Nth time"""
+  FRAMES = TestRecording.FEW | {300: (32, fb.cycle_set(3, 1)), 301: (32, (1 << 17) - 1), 302: (200, fb.cycle_set(15, 3))}
+
+  def seen(self, box, after=0):
+    seen = {}
+    for f, i, cycle in box.rx_log:
+      if f >= after:
+        seen[i] = seen.get(i, 0) | 1 << cycle
+    return seen
+
+  def test_every_cycle_of_every_frame_in_seconds(self):
+    box = RecordingBox(self.FRAMES, proto_minor=4)
+    box.step(1000)
+    seen = self.seen(box, after=200)  # within 8 s of subscribing, including a frame in 17 cycles
+    for i, (_, data_cycles) in self.FRAMES.items():
+      self.assertEqual(seen.get(i, 0), data_cycles, i)
+    self.assertTrue(all(e[1] == fb.SUB_STRIDE_FLAG for e in box.subs[len(CONFIG.routes):]))
+    self.assertEqual(len(box.subs), len(CONFIG.routes) + len(self.FRAMES))
+
+  def test_strides_dont_line_up_with_a_frame(self):
+    self.assertEqual(fb.record_stride(64), fb.RECORD_STRIDE)
+    self.assertEqual(fb.record_stride(17), 18)
+    self.assertEqual(fb.record_stride(34), 19)
+    self.assertEqual(fb.record_stride(0), fb.RECORD_STRIDE)
+
+  def test_subscribes_once(self):
+    box = RecordingBox(self.FRAMES, proto_minor=4)
+    box.step(500)
+    before = box.subscribes
+    box.step(2000)  # restarting the counts every round would keep them in the same cycles
+    self.assertEqual(box.subscribes, before)
+    self.assertEqual(box.session.recording.state, "ok")
+
+  def test_rate_and_load(self):
+    box = RecordingBox(self.FRAMES, proto_minor=4)
+    status = box.step(2000)
+    self.assertEqual((status.state, status.frames_found, status.frames_recorded), ("ok", 35, 35))
+    self.assertAlmostEqual(status.rate, 200 / fb.RECORD_STRIDE, delta=1.)
+    self.assertLess(box.max_cycle_us, 2500)
+
+  def test_control_frames_never_stop(self):
+    box = RecordingBox(self.FRAMES, proto_minor=4)
+    box.step(2000)
+    for i in (14, 28):
+      times = [f for f, j, cycle in box.rx_log if j == i and cycle % 4 == 0]
+      self.assertLessEqual(max(b - a for a, b in zip(times, times[1:], strict=False)), 2)
+
+  def test_takes_turns_when_too_many(self):
+    frames = TestRecording.MANY | {300: (32, fb.cycle_set(3, 1))}
+    box = RecordingBox(frames, proto_minor=4)
+    box.step(13000)
+    seen = self.seen(box)
+    for i, (_, data_cycles) in frames.items():
+      self.assertEqual(seen.get(i, 0), data_cycles, i)
+    self.assertLess(len(box.subs), 65)
+
+  def test_old_box_takes_turns(self):
+    box = RecordingBox(self.FRAMES, proto_minor=3)
+    box.step(2000)
+    self.assertFalse(any(e[1] & fb.SUB_STRIDE_FLAG for e in box.subs))
 
 
 class TestProbe(unittest.TestCase):

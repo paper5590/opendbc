@@ -10,6 +10,7 @@ one panda bus. Ported from thomasfifer/StarPilot (flexray-harness-box) without t
 
 The panda side is opendbc/safety/modes/flexray_box.h.
 """
+import math
 import statistics
 import struct
 import time
@@ -37,12 +38,17 @@ CMD_GET_STATUS = 0x01
 CMD_INJECTOR_ENABLE = 0x02
 CMD_CHANNEL_CONFIGURE = 0x03
 CMD_SUBSCRIBE = 0x05
+CMD_SET_DATA_RATE = 0x08
 CMD_GET_INVENTORY = 0x0B
+DATA_RATE_2M = 0  # the box's boot rate and the panda default
+DATA_RATE_5M = 1
 ACK_OK = 0
 SUB_MODE_REPLACE = 2
 SUB_MODE_APPEND = 3
 SUB_MAX_ENTRIES = 14         # per command
 BOX_MAX_SUBSCRIPTIONS = 64   # in total
+SUB_STRIDE_FLAG = 0x80       # in an entry's cycle_mask: every Nth received occurrence, N = cycle_base
+STRIDE_PROTO_MINOR = 4       # boxes with strides
 
 # Forwarded FlexRay frames: ID = tag << 19 | source << 17 | frame_id << 6 | cycle
 FWD_TAG_SINGLE = 1
@@ -61,7 +67,11 @@ PROBE_TIMEOUT = 0.3                   # s, the box beats at 10 Hz until it hears
 HOST_HEARTBEAT_STEP = 10
 CMD_ACK_TIMEOUT = 20
 CMD_RETRY_BACKOFF = 100
+RATE_SETTLE = 50           # no command for 0.5 s after a SET_DATA_RATE ACK while pandad switches the panda
+RATE_RETRY_BACKOFF = 3000  # 30 s before asking again after the box fell back
+RATE_MAX_ATTEMPTS = 3      # per box session (until it reboots)
 RECORD_ROUND = 300     # how long to stay with a selection of frames
+RECORD_STRIDE = 17     # with strides, each frame every 17th time it's received (about 12 Hz for one in every cycle)
 RECORD_TIMEOUT = 1000  # nothing recorded for this long is a failure
 
 RECORD_MAX_LOST = 0.05
@@ -83,18 +93,22 @@ def crc8_j1850(data: bytes) -> int:
 class Heartbeat:
   counter: int
   forward_all: bool
+  data_rate: int = DATA_RATE_2M
+  proto_minor: int = PROTO_MINOR  # the link's data phase: DATA_RATE_2M or DATA_RATE_5M
 
 
 def parse_heartbeat(data: bytes) -> Heartbeat | None:
   """None unless it is from a box that speaks this protocol: exact length, valid CRC, same major version"""
   if len(data) != HEARTBEAT_LEN or crc8_j1850(data[:7]) != data[7] or (data[0] >> 4) != PROTO_MAJOR:
     return None
-  return Heartbeat(counter=data[6] & 0xF, forward_all=bool(data[5] & 0x40))
+  return Heartbeat(counter=data[6] & 0xF, forward_all=bool(data[5] & 0x40), data_rate=data[6] >> 4,
+                   proto_minor=data[0] & 0xF)
 
 
-def build_heartbeat(counter: int = 0, *, forward_all: bool = False, proto_major: int = PROTO_MAJOR) -> bytes:
+def build_heartbeat(counter: int = 0, *, forward_all: bool = False, proto_major: int = PROTO_MAJOR, data_rate: int = DATA_RATE_2M,
+                    proto_minor: int = PROTO_MINOR) -> bytes:
   """The box's encoder, for tests"""
-  dat = bytes([(proto_major << 4) | PROTO_MINOR, 0, 1, 0, 1, 0x8D | (forward_all << 6), counter & 0xF])
+  dat = bytes([(proto_major << 4) | proto_minor, 0, 1, 0, 1, 0x8D | (forward_all << 6), (counter & 0xF) | (data_rate << 4)])
   return dat + bytes([crc8_j1850(dat)])
 
 
@@ -120,10 +134,11 @@ def cycle_set(mask: int, base: int) -> int:
   return sum(1 << c for c in range(64) if c & mask == base)
 
 
-def forward_time_us(length: int) -> float:
-  """Roughly how long forwarding a frame takes on the link: 500 kbit/s arbitration, 2 Mbit/s data with stuff bits"""
+def forward_time_us(length: int, data_rate: int = DATA_RATE_2M) -> float:
+  """Roughly how long forwarding a frame takes on the link: 500 kbit/s arbitration, then the data at 2 or 5 Mbit/s with stuff bits"""
   segments = 1 if length <= 64 else (length + 62) // 63
-  return max(110. * segments + 4.5 * length, 200.)
+  per_byte = 4.5 if data_rate == DATA_RATE_2M else 1.8
+  return max(110. * segments + per_byte * length, 200. if data_rate == DATA_RATE_2M else 140.)
 
 
 def parse_inventory(data: bytes) -> list[tuple[int, int, int]]:
@@ -152,20 +167,37 @@ def build_status(forwarded: int, dropped: int) -> bytes:
 
 @dataclass(frozen=True)
 class FlexRayRoute:
-  """A FlexRay frame to read, in the cycles where cycle & cycle_mask == cycle_base"""
+  """A FlexRay frame to read, in the cycles where cycle & cycle_mask == cycle_base; or with a stride, every stride-th time
+  the box receives it, whatever the cycle (boxes with STRIDE_PROTO_MINOR)"""
   frame_id: int
   cycle_mask: int = 0
   cycle_base: int = 0
+  stride: int = 0
+
+  def entry(self) -> bytes:
+    if self.stride:
+      return struct.pack("<HBB", self.frame_id, SUB_STRIDE_FLAG, self.stride)
+    return struct.pack("<HBB", self.frame_id, self.cycle_mask, self.cycle_base)
+
+
+def record_stride(occurrences: int) -> int:
+  """A stride near RECORD_STRIDE that shares no factor with how often the box receives a frame in 64 cycles, so it walks
+  through all of them: every 17th of a frame received 17 times would always land on the same cycle"""
+  stride = RECORD_STRIDE
+  while occurrences > 0 and math.gcd(stride, occurrences) != 1:
+    stride += 1
+  return stride
 
 
 def subscribe_args(routes: tuple[FlexRayRoute, ...], mode: int = SUB_MODE_REPLACE) -> bytes:
-  return bytes([mode, len(routes)]) + b"".join(struct.pack("<HBB", r.frame_id, r.cycle_mask, r.cycle_base) for r in routes)
+  return bytes([mode, len(routes)]) + b"".join(r.entry() for r in routes)
 
 
 @dataclass(frozen=True)
 class FlexRayBoxConfig:
   bus: int
   routes: tuple[FlexRayRoute, ...]
+  data_rate: int = DATA_RATE_2M  # asked for once set up; pandad (flexray_box_rate.h) switches the panda along
 
   def __post_init__(self):
     if len(self.routes) > SUB_MAX_ENTRIES:
@@ -224,10 +256,10 @@ class RecordingPlan:
     self.round = 0
     self.last_round: dict[tuple[int, int | None], int] = {}  # (frame ID, phase or None for any) -> round
 
-  def next(self, frames: dict[int, tuple[int, int]]) -> tuple[FlexRayRoute, ...]:
-    """frames: frame ID -> (payload length, data cycles)"""
+  def next(self, frames: dict[int, tuple[int, int]], data_rate: int = DATA_RATE_2M) -> tuple[FlexRayRoute, ...]:
+    """frames: frame ID -> (payload length, data cycles); data_rate: the link's, more fits at 5 Mbit/s"""
     self.round += 1
-    load_us = [sum(forward_time_us(frames[r.frame_id][0]) for r in self.routes if r.frame_id in frames and phase & r.cycle_mask == r.cycle_base)
+    load_us = [sum(forward_time_us(frames[r.frame_id][0], data_rate) for r in self.routes if r.frame_id in frames and phase & r.cycle_mask == r.cycle_base)
                for phase in range(self.PHASES)]
     entries: list[FlexRayRoute] = []
     # longest waiting first, then long frames, which are the hardest to fit
@@ -236,7 +268,7 @@ class RecordingPlan:
       for r in self.routes:  # already received in these
         if r.frame_id == frame_id:
           cycles &= ~cycle_set(r.cycle_mask, r.cycle_base)
-      cost_us = forward_time_us(length)
+      cost_us = forward_time_us(length, data_rate)
       phases = [p for p in range(self.PHASES) if cycles & cycle_set(self.PHASES - 1, p) and load_us[p] + cost_us <= MAX_CYCLE_LOAD_US]
       if len(phases) > 0:
         phase = min(phases, key=lambda p: (self.last_round.get((frame_id, p), 0), load_us[p]))
@@ -259,7 +291,7 @@ class FlexRayBoxMonitor:
     self.last_forwarded_nanos = 0
     self.resets = 0  # box reboots, seen as a jump of the heartbeat counter
     self.acks: list[bytes] = []  # [cmd, seq, status, ...] since the last update
-    self.inventory: list[tuple[int, int, int]] = []  # (frame ID, payload length, data cycles) since the last update
+    self.inventory: list[tuple[int, int, int, int]] = []  # (source, frame ID, payload length, data cycles) since the last update
     self.status: BoxStatus | None = None
     self.received: Counter[int] = Counter()
 
@@ -287,7 +319,7 @@ class FlexRayBoxMonitor:
           if len(dat) >= 3:
             self.acks.append(bytes(dat))
         elif address == CANID_INVENTORY:
-          self.inventory.extend(parse_inventory(bytes(dat)))
+          self.inventory.extend((dat[0], *entry) for entry in parse_inventory(bytes(dat)))
         elif address == CANID_STATUS:
           counters = parse_status(bytes(dat))
           if counters is not None:
@@ -315,12 +347,18 @@ class FlexRayBoxSession:
   there are, subscribe to a selection, and compare what the box sent with what arrived.
 
   setup: commands to send after each SUBSCRIBE, e.g. to configure injection channels; ready once they were all acked,
-  until the box resets or a command fails."""
+  until the box resets or a command fails.
+
+  With config.data_rate above the box's, it then asks the box for it with SET_DATA_RATE. The box ACKs at the old rate and
+  switches; pandad sees the ACK and switches the panda (flexray_box_rate.h). If that fails the box falls back to 2 Mbit/s by
+  itself: asked again after RATE_RETRY_BACKOFF, at most RATE_MAX_ATTEMPTS times until the box reboots."""
 
   def __init__(self, config: FlexRayBoxConfig, record: bool = False, setup: tuple[tuple[int, bytes], ...] = ()):
     self.config = config
     self.setup = setup
     self.ready = False
+    self.rate_attempts = 0
+    self.rate_retry_frame = 0
     self.recording = RecordingStatus("starting" if record else "off")
     self.plan = RecordingPlan(config.routes) if record else None
     self.recorded_frame = 0  # when a round last recorded something
@@ -332,7 +370,8 @@ class FlexRayBoxSession:
     self.subscribed = False
     self.ack_nanos = 0
     self.resets_seen = 0
-    self.inventory: dict[int, tuple[int, int]] = {}
+    self.inventory: dict[tuple[int, int], tuple[int, int]] = {}  # (source, frame ID) -> (payload length, data cycles)
+    self.record_routes: tuple[FlexRayRoute, ...] | None = None  # the box's list, while recording with strides
     self.steps: Step | None = None
 
   def _forwarding(self, monitor: FlexRayBoxMonitor) -> bool:
@@ -343,16 +382,28 @@ class FlexRayBoxSession:
 
   def _run(self, monitor: FlexRayBoxMonitor) -> Step:
     """Ends when it has to start over. A failed command starts it over too"""
+    self.record_routes = None
     yield CMD_SUBSCRIBE, self.config.subscribe_args()
     self.subscribed = True
-    for command in self.setup:
+    for command in self.setup:  # noqa: UP028 not yield from: each command's ACK is sent in, which a tuple iterator can't take
       yield command
     self.ready = True
     while self._forwarding(monitor):
+      if self._want_data_rate(monitor):
+        yield CMD_SET_DATA_RATE, bytes([self.config.data_rate])
+        self.rate_attempts += 1
+        self.rate_retry_frame = self.frame + RATE_RETRY_BACKOFF
+        self.retry_frame = self.frame + RATE_SETTLE
+        yield None
       if self.plan is not None:
         yield from self._record_round(monitor, self.plan)
       else:
         yield None
+
+  def _want_data_rate(self, monitor: FlexRayBoxMonitor) -> bool:
+    hb = monitor.heartbeat
+    return (hb is not None and hb.data_rate < self.config.data_rate and self.rate_attempts < RATE_MAX_ATTEMPTS and
+            self.frame >= self.rate_retry_frame)
 
   def _record_round(self, monitor: FlexRayBoxMonitor, plan: RecordingPlan) -> Step:
     self.inventory = {}
@@ -364,11 +415,29 @@ class FlexRayBoxSession:
         if next_id <= start_id:
           break
         start_id = next_id
-    found = {frame_id: frame for frame_id, frame in self.inventory.items() if frame[1] != 0}
+    found: dict[int, tuple[int, int]] = {}  # frame ID -> (payload length, data cycles on any side)
+    occurrences: Counter[int] = Counter()  # frame ID -> times the box receives it in 64 cycles
+    for (_, frame_id), (length, cycles) in self.inventory.items():
+      if cycles != 0:
+        found[frame_id] = (length, cycles | found.get(frame_id, (0, 0))[1])
+        occurrences[frame_id] += cycles.bit_count()
 
     # the routes come first in the message that replaces the list, so they never stop
-    routes = self.config.routes + plan.next(found)
-    for i in range(0, len(routes), SUB_MAX_ENTRIES):
+    hb = monitor.heartbeat
+    data_rate = hb.data_rate if hb is not None else DATA_RATE_2M
+    strides = tuple(FlexRayRoute(i, stride=record_stride(occurrences[i])) for i in sorted(found))
+    load_us = sum(occurrences[r.frame_id] / r.stride * forward_time_us(found[r.frame_id][0], data_rate) for r in strides) / 64
+    if hb is not None and hb.proto_minor >= STRIDE_PROTO_MINOR and len(self.config.routes) + len(strides) <= BOX_MAX_SUBSCRIPTIONS \
+       and load_us <= MAX_CYCLE_LOAD_US / 2:
+      # all of them at once, each every Nth time: they walk through all of their cycles in N * 0.32 s. The box's counts
+      # start over with each SUBSCRIBE, so the list is only sent again when it changes
+      routes = self.config.routes + strides
+      send = routes != self.record_routes
+      self.record_routes = routes
+    else:
+      routes = self.config.routes + plan.next(found, data_rate)
+      send, self.record_routes = True, None
+    for i in range(0, len(routes), SUB_MAX_ENTRIES) if send else ():
       yield CMD_SUBSCRIBE, subscribe_args(routes[i:i + SUB_MAX_ENTRIES], SUB_MODE_REPLACE if i == 0 else SUB_MODE_APPEND)
 
     yield CMD_GET_STATUS, b"\x00"
@@ -396,6 +465,7 @@ class FlexRayBoxSession:
     self.recording = recording
 
   def _restart(self) -> None:
+    self.record_routes = None
     self.pending = None
     self.subscribed = False
     self.ready = False
@@ -412,13 +482,16 @@ class FlexRayBoxSession:
       self._set_recording(RecordingStatus("failed"))
 
     if not monitor.present or monitor.resets != self.resets_seen:
+      if monitor.resets != self.resets_seen:  # it rebooted, back at 2 Mbit/s
+        self.rate_attempts = 0
+        self.rate_retry_frame = 0
       self.resets_seen = monitor.resets
       self._restart()
     if not monitor.present:
       return sends
 
-    for frame_id, length, cycles in monitor.inventory:
-      self.inventory[frame_id] = (length, cycles | self.inventory.get(frame_id, (0, 0))[1])
+    for source, frame_id, length, cycles in monitor.inventory:
+      self.inventory[(source, frame_id)] = (length, cycles | self.inventory.get((source, frame_id), (0, 0))[1])
 
     ack: bytes | None = None
     if self.pending is not None:
