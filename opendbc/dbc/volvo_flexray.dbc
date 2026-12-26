@@ -31,6 +31,9 @@ BO_ 35 IMU: 32 XXX
  SG_ YAW_RATE : 87|16@0- (0.00024,0) [-7.9|7.9] "rad/s" XXX
  SG_ YAW_RATE_2 : 119|16@0- (0.00024,0) [-7.9|7.9] "rad/s" XXX
 
+BO_ 40 NEW_MSG_28: 32 XXX
+ SG_ AUTO_MAXIMUM_LIGHTS : 80|1@0+ (1,0) [0|1] "" XXX
+
 BO_ 59 VCU1_BODY_TILT: 32 XXX
  SG_ CHECKSUM : 31|8@0+ (1,0) [0|255] "" XXX
  SG_ COUNTER : 39|4@0+ (1,0) [0|14] "" XXX
@@ -76,3 +79,5 @@ CM_ SG_ 10 REAR_INNER_RIGHT "Thomas' PARKING_SENSOR_2";
 CM_ SG_ 10 REAR_OUTER_LEFT "Thomas' PARKING_SENSOR_1";
 CM_ SG_ 30 MAXIMUM_LIGHTS "High beam (maximum lights) on: 1 off, 2 on. Followed the stalk off, on, off in all even cycles on 2026-12-26, parked. VCU1's frame 33 bits 10-14 changed with it too (01110 off, 10001 on). The automatic high beam switch showed nowhere while parked";
 VAL_ 30 MAXIMUM_LIGHTS 1 "off" 2 "on";
+CM_ BO_ 40 "Vehicle side. Only AUTO_MAXIMUM_LIGHTS is known, and only in cycles 1 mod 8 (1, 9, 17 ... 57); it is 0 in the other cycles, so read it with a cycle filter (FlexRayRoute(40, cycle_mask=7, cycle_base=1)).";
+CM_ SG_ 40 AUTO_MAXIMUM_LIGHTS "Automatic high beam (maximum lights) switched on: follows the switch and the cluster symbol within about 1 s. Found on 2026-12-26 parked: switched on and off every 5 s for a minute, all 10 changes matched";
