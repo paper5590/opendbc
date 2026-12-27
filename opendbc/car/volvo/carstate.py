@@ -17,7 +17,7 @@ GAS_IDLE_SPA = 0
 
 # FlexRay box: frames older than this many 100 Hz updates are stale, matches VOLVO_FLEXRAY_FRAME_MAX_AGE_US in volvo.h
 FLEXRAY_FRAME_MAX_AGE = 25
-FLEXRAY_FRAMES = ("VCU_STATUS_0E", "VCU_STATUS_1C", "SWM")
+FLEXRAY_FRAMES = ("VCU_STATUS_0E", "VCU_STATUS_1C", "SWM", "RADAR_INFO", "CRUISE")
 
 
 class CarState(CarStateBase):
@@ -27,6 +27,7 @@ class CarState(CarStateBase):
     self.flexray_box_monitor = FlexRayBoxMonitor(FLEXRAY_BOX_CONFIG.bus) if CP.flags & VolvoFlags.FLEXRAY_BOX else None
     self.flexray_recording = RecordingStatus("starting" if CP.flags & VolvoFlags.FLEXRAY_BOX else "off")
     self.flexray_frame_age = dict.fromkeys(FLEXRAY_FRAMES, FLEXRAY_FRAME_MAX_AGE + 1)
+    self.flexray_set_speed = 0.  # m/s, 0 = unknown
     self.cruise_enabled_prev = False
     self.cruise_last_disabled_frame = 0
     self.cruise_double_tap_active = False
@@ -49,8 +50,9 @@ class CarState(CarStateBase):
     self.msg_lca_6 = {}
     self.msg_lca_7 = {}
 
-  def update_flexray(self, cp) -> tuple[bool, bool, bool, bool]:
-    """(gas pressed, cruise enabled, left blinker, right blinker) from the FlexRay box. Must match volvo.h"""
+  def update_flexray(self, cp, ret: structs.CarState) -> tuple[bool, bool, bool, bool]:
+    """(gas pressed, cruise enabled, left blinker, right blinker) from the FlexRay box, which must match volvo.h.
+    Also fills in the blind spot and the set speed"""
     assert self.flexray_box_monitor is not None
     # forwarded frames aren't frequency checked by the parser: missing ones drop cruise here instead
     for name in FLEXRAY_FRAMES:
@@ -63,6 +65,9 @@ class CarState(CarStateBase):
     cruise = fresh["VCU_STATUS_0E"] and fresh["VCU_STATUS_1C"] and cp.vl["VCU_STATUS_0E"]["CRUISE_ENABLED"] == 1
     left = fresh["SWM"] and cp.vl["SWM"]["LEFT_SIGNAL_ACTIVE"] == 1
     right = fresh["SWM"] and cp.vl["SWM"]["RIGHT_SIGNAL_ACTIVE"] == 1
+    ret.leftBlindspot = fresh["RADAR_INFO"] and cp.vl["RADAR_INFO"]["BLIND_SPOT_LEFT"] == 1
+    ret.rightBlindspot = fresh["RADAR_INFO"] and cp.vl["RADAR_INFO"]["BLIND_SPOT_RIGHT"] == 1
+    self.flexray_set_speed = cp.vl["CRUISE"]["CRUISE_SET_SPEED"] if fresh["CRUISE"] else 0.
     return gas_pressed, cruise, left, right
 
   def update(self, can_parsers) -> structs.CarState:
@@ -72,7 +77,7 @@ class CarState(CarStateBase):
     ret = structs.CarState()
 
     if self.flexray_box_monitor is not None:
-      ret.gasPressed, cruise_raw, left_blinker, right_blinker = self.update_flexray(can_parsers[Bus.adas])
+      ret.gasPressed, cruise_raw, left_blinker, right_blinker = self.update_flexray(can_parsers[Bus.adas], ret)
       # opt-in for now (bit 8 of alternativeExperience): blinkers turn on openpilot's lane changes
       if self.CP.alternativeExperience & 256:
         ret.leftBlinker, ret.rightBlinker = left_blinker, right_blinker
@@ -150,7 +155,7 @@ class CarState(CarStateBase):
     self.cruise_enabled_prev = cruise_raw
     self.gas_pressed_prev = ret.gasPressed
     ret.cruiseState.available = True  # TODO: Determine actual availability
-    ret.cruiseState.speed = 0  # TODO: Find cruise set speed (not required for lateral control)
+    ret.cruiseState.speed = self.flexray_set_speed  # TODO: without the FlexRay box
     ret.cruiseState.nonAdaptive = False
     ret.cruiseState.standstill = ret.standstill # False # Todo: Find cruise control standstill signal
 

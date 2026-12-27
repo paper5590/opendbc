@@ -26,6 +26,8 @@ FLEXRAY_BOX_CONFIG = FlexRayBoxConfig(bus=1, routes=(
   FlexRayRoute(14, cycle_mask=0x3),  # VCU_STATUS_0E: cruise
   FlexRayRoute(28, cycle_mask=0x3),  # VCU_STATUS_1C: gas
   FlexRayRoute(20, cycle_mask=0x3),  # SWM: blinkers
+  FlexRayRoute(31, cycle_mask=0x3),  # RADAR_INFO: blind spot, even cycles
+  FlexRayRoute(36, cycle_mask=0x3, cycle_base=3),  # CRUISE: set speed, only valid in these cycles
 ), data_rate=DATA_RATE_5M)  # the link at 5 Mbit/s: 2.5 times as much fits, for recording
 
 
