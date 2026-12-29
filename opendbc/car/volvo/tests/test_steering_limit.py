@@ -1,5 +1,7 @@
 import unittest
 
+import numpy as np
+
 from opendbc.car.volvo.steering_limit import SteeringLimit
 from opendbc.car.volvo.values import CarControllerParams as P
 
@@ -222,6 +224,60 @@ class TestSteeringLimit(unittest.TestCase):
           sl.aim(3.0, 0.0, V)
     self.assertLess(max(out), 80)
     self.assertLess(max(x - y for x, y in zip(out[:-15], out[15:], strict=True)), 50)
+
+  # In a curve the car's own self-centering pushes the wheel straight, so the light pull alone let it spring back
+  def _curve(self, torque, wheel, plan, frames=200, v=27.5, sl=None):
+    """strength per frame, driving in a curve long enough to know it is one"""
+    if sl is None:
+      sl = SteeringLimit()
+      for _ in range(1000):
+        sl.update(True, 0)
+        sl.aim(wheel, wheel, v)
+    out = []
+    for _ in range(frames):
+      out.append(sl.update(True, torque))
+      sl.aim(plan, wheel, v)
+    return out
+
+  def test_curve_keeps_the_strength_to_hold_the_wheel(self):
+    for side in (1, -1):
+      helping = self._curve(8 * side, 7 * side, 9 * side)
+      nudged_out = self._curve(-5 * side, 7 * side, 9 * side)
+      self.assertGreater(min(helping), 100)     # logs of 2026-12-28: 60-120 just held the wheel in a curve like this
+      self.assertGreater(min(nudged_out), 100)
+      self.assertLess(helping[-1], 0.5 * P.LCA_LIMIT_MAX)  # but nowhere near full: the driver steers
+
+  def test_curve_firm_push_out_still_gets_it_out_of_the_way(self):
+    for side in (1, -1):
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, self._curve(-12 * side, 7 * side, 9 * side)[-1], delta=1)
+
+  def test_curve_never_adds_force_against_steering_in_tighter(self):
+    # the plan is outside of the wheel: holding would push the driver out, on top of the self-centering
+    for side in (1, -1):
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, self._curve(9 * side, 9 * side, 6 * side)[-1], delta=1)
+
+  def test_curve_is_the_same_left_and_right(self):
+    for torque in (-12, -7, -5, -3, 3, 5, 8, 12):
+      self.assertEqual(self._curve(torque, 7, 9), self._curve(-torque, -7, -9))
+
+  def test_curve_known_when_engaging_in_it(self):
+    # 37 km/h, the wheel held at 50 deg before engaging
+    sl = SteeringLimit()
+    for _ in range(600):
+      sl.update(False, 8)
+      sl.aim(50, 50, 10.3)
+    self.assertGreater(self._curve(8, 50, 53, v=10.3, sl=sl)[-1], 100)
+
+  def test_straight_lane_change_has_no_curve_hold(self):
+    # ~3 deg out and back at 120 km/h, the plan first back to the old lane, then on to the new one
+    for side in (1, -1):
+      sl = SteeringLimit()
+      run(sl, 0, ENGAGE_FRAMES)
+      for i in range(400):
+        wheel = side * 3.0 * np.sin(np.pi * i / 200) if i < 400 else 0.0
+        sl.update(True, 5 * side if i < 200 else -5 * side)
+        sl.aim(-2.0 * side if i < 100 else wheel + side, wheel, 33.3)
+        self.assertEqual(0.0, sl.hold, i)
 
 
 if __name__ == "__main__":

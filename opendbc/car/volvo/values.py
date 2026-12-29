@@ -39,6 +39,14 @@ class CarControllerParams:
   LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
   LCA_OVERRIDE_LEAN_DEG = 1.0     # while the driver steers, aim this far from the wheel toward openpilot's plan; a far target felt stiff
   LCA_OVERRIDE_LEAN_FULL = 30     # limit from which it leans fully, less below
+  # In a curve the car's self-centering pushes the wheel straight, and the light pull can't hold it: engaging with the
+  # wheel already turned, openpilot stayed out, and a nudge let the wheel spring back (2026-12-28 drives). There the
+  # strength stays at what holds the wheel, about 60-120 at 1.3-2 m/s^2. Straight roads and lane changes on them: 0.
+  LCA_CURVE_LAT_ACCEL = [0.7, 3.0]  # m/s^2, from the wheel angle and speed
+  LCA_CURVE_HOLD = [45., 245.]      # counts, starts at LIMIT_OVERRIDE
+  LCA_CURVE_DEG_TO_ACCEL = 4.0e-4   # lateral accel / (speed^2 * wheel angle in deg), about 1 / (steering ratio * wheelbase)
+  LCA_CURVE_LP_TAU = 3.0            # s, how long the wheel must be turned: longer than one side of a lane change
+  LCA_CURVE_PUSH_OUT = [5., 10.]    # driver torque out of the curve where the hold fades to nothing
   # After an override the target returns to the plan gradually, as on the Ford. At once, a relaxed hand while holding the car
   # to one side of its lane got pulled ~2 deg to the centre and pushed back: a tap every second.
   LCA_RETURN_SPEEDS = [8., 22.]   # m/s

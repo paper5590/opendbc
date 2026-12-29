@@ -19,6 +19,9 @@ class SteeringLimit:
   setting off gently, and the strength climbs steadily to full. A driver who still pushes against it slows the target
   down, and the strength follows the hand: the climb slows, and from RETURN_EASE_FROM on it settles at the light pull that
   the override has too, so there is little left to collapse at ENTER (= a tap). A driver who steers towards the plan only pauses the climb.
+
+  In a curve the light pull is raised to what holds the wheel against the car's self-centering, unless the driver pushes
+  firmly out of the curve or steers in tighter than the plan. The same to both sides, and nothing on a straight road.
   """
 
   def __init__(self, P=CarControllerParams):
@@ -32,6 +35,22 @@ class SteeringLimit:
     self.rate = 0.0         # deg/s of the target
     self.side = 0.0         # where the plan is from the wheel, > 0 left
     self.resisting = False  # the driver pushes away from the plan
+    self.road = 0.0         # deg, slow average of the wheel: the curve of the road without lane changes
+    self.hold = 0.0         # strength that holds the wheel in this curve, 0 = not in a curve
+
+  def _update_hold(self, wheel_angle: float, v_ego: float) -> None:
+    P = self.P
+    self.road += DT_CTRL / P.LCA_CURVE_LP_TAU * (wheel_angle - self.road)
+    self.hold = 0.0
+    if self.road * wheel_angle <= 0:
+      return
+    lat_accel = P.LCA_CURVE_DEG_TO_ACCEL * v_ego**2 * min(abs(self.road), abs(wheel_angle))
+    if lat_accel <= P.LCA_CURVE_LAT_ACCEL[0]:
+      return
+    # only while the plan is at least as far into the curve as the wheel, fading out over the lean past it
+    inward = self.side if wheel_angle > 0 else -self.side
+    share = float(np.interp(inward, [-P.LCA_OVERRIDE_LEAN_DEG, 0.0], [0.0, 1.0]))
+    self.hold = share * float(np.interp(lat_accel, P.LCA_CURVE_LAT_ACCEL, P.LCA_CURVE_HOLD))
 
   def update(self, lat_active: bool, driver_torque: float) -> float:
     P = self.P
@@ -59,12 +78,17 @@ class SteeringLimit:
     elif self.limit >= P.LCA_LIMIT_MAX:
       self.climbing = False
 
+    hold = self.hold
+    if driver_torque * self.road < 0:  # pushing out of the curve
+      hold *= float(np.interp(self.drv_filt, P.LCA_CURVE_PUSH_OUT, [1.0, 0.0]))
+
     if self.override:
       fade = P.LCA_OVERRIDE_FADE_SLOPE * max(0.0, self.drv_filt - P.LCA_OVERRIDE_ENTER)
       target = max(P.LCA_LIMIT_OVERRIDE_MIN, P.LCA_LIMIT_OVERRIDE - fade)
       if driver_torque * self.side > 0:
         # the driver steers back to the plan themselves: keep the light pull, blending out as the wheel gets there
         target = float(np.interp(abs(self.side), [P.LCA_RETURN_DONE, P.LCA_OVERRIDE_HELP_DEG], [target, P.LCA_LIMIT_OVERRIDE]))
+      target = max(target, hold)
     else:
       target = P.LCA_LIMIT_MAX
     if self.limit > target:
@@ -74,7 +98,7 @@ class SteeringLimit:
       push = max(drv, self.drv_filt)
       if push > P.LCA_RETURN_EASE_FROM:
         ease = P.LCA_RETURN_EASE_RATE * np.interp(push, [P.LCA_RETURN_EASE_FROM, P.LCA_RETURN_EASE_FULL], [0.0, 1.0])
-        light = float(P.LCA_LIMIT_OVERRIDE)
+        light = max(float(P.LCA_LIMIT_OVERRIDE), hold)
         if self.limit > light:
           self.limit = max(light, self.limit - float(ease) * DT_CTRL)
         else:  # after a firm push: back to the light pull, the same as just above ENTER
@@ -92,6 +116,7 @@ class SteeringLimit:
     returns to the plan gradually."""
     P = self.P
     self.side = plan_angle - wheel_angle
+    self._update_hold(wheel_angle, v_ego)
     if self.override:
       lean = P.LCA_OVERRIDE_LEAN_DEG * min(1.0, self.limit / P.LCA_OVERRIDE_LEAN_FULL)
       self.target = float(np.clip(plan_angle, wheel_angle - lean, wheel_angle + lean))
