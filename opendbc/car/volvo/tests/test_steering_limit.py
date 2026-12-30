@@ -279,6 +279,67 @@ class TestSteeringLimit(unittest.TestCase):
         sl.aim(-2.0 * side if i < 100 else wheel + side, wheel, 33.3)
         self.assertEqual(0.0, sl.hold, i)
 
+  # Engaging with a hand already on the wheel: "take over from here". On 2026-12-30 a push along with openpilot, 0.3 s after
+  # engaging in a bend, kept it at the light pull
+  def _engage(self, torque, frames, plan=-12.0, wheel=-9.0, v=17.8):
+    sl = SteeringLimit()
+    sl.update(False, 1)
+    sl.aim(wheel, wheel, v)
+    out = []
+    for i in range(frames):
+      out.append(sl.update(True, torque if i > 25 else 0))
+      aim = sl.aim(plan, wheel, v)
+    return sl, out, aim
+
+  def test_pushing_along_while_engaging_does_not_weaken_it(self):
+    for side in (1, -1):
+      sl, out, aim = self._engage(8 * side, 200, plan=12.0 * side, wheel=9.0 * side)
+      self.assertTrue(all(b >= a for a, b in zip(out[:-1], out[1:], strict=True)))
+      self.assertAlmostEqual(P.LCA_ENGAGE_LIMIT, out[-1], delta=1)  # not full either: the driver is still steering
+      self.assertEqual(12.0 * side, aim)                            # and it aims at the plan, not just off the wheel
+
+  def test_pushing_against_it_right_after_engaging_takes_over(self):
+    for side in (1, -1):
+      sl, out, _ = self._engage(-8 * side, 100, plan=12.0 * side, wheel=9.0 * side)
+      self.assertTrue(sl.override)
+      self.assertLessEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
+      # taken over once: pushing along again is a normal override, like the second half of a lane change
+      run(sl, 8 * side, 50)
+      self.assertLess(sl.limit, P.LCA_ENGAGE_LIMIT / 2)
+
+  def test_engage_assist_ends_after_the_hand_relaxes(self):
+    sl, _, _ = self._engage(8, 150, plan=12.0, wheel=9.0)
+    for _ in range(int(P.LCA_ENGAGE_TIME * 100)):
+      sl.update(True, 0)
+      sl.aim(12.0, 9.0, 17.8)
+    for _ in range(50):
+      sl.update(True, 8)
+      sl.aim(12.0, 9.0, 17.8)
+    self.assertTrue(sl.override)  # a normal push again
+
+  def _after_push(self, raw_gap, frames=30, torque=0.0, v=17.8):
+    """degrees the target leads the wheel, a while after letting go, with the plan raw_gap away from it"""
+    sl = SteeringLimit()
+    run(sl, 0, ENGAGE_FRAMES)
+    for t, n in ((6, 50), (torque, frames)):
+      for _ in range(n):
+        sl.update(True, t)
+        target = sl.aim(raw_gap, 0.0, v)
+    return target
+
+  def test_return_speeds_up_when_the_plan_runs_away(self):
+    for side in (1, -1):
+      self.assertGreater(side * self._after_push(8.0 * side), 2.9)   # an S-bend: all of the 3 deg at once
+      self.assertLess(side * self._after_push(3.0 * side), 2.0)      # near the plan: gently, as before
+
+  def test_return_stays_gentle_at_highway_speed(self):
+    # the plan jumps sideways when a lane change crosses the line, that isn't a bend (2026-12-28 drives, ~120 km/h)
+    self.assertLess(self._after_push(8.0, v=27.0), 1.5)
+
+  def test_return_does_not_speed_up_against_a_hand(self):
+    self.assertLess(self._after_push(-8.0, torque=3.5), 0.0)
+    self.assertGreater(self._after_push(-8.0, torque=3.5), -P.LCA_OVERRIDE_LEAN_DEG - 0.1)
+
 
 if __name__ == "__main__":
   unittest.main()
