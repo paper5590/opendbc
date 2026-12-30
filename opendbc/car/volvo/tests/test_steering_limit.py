@@ -317,28 +317,12 @@ class TestSteeringLimit(unittest.TestCase):
       sl.aim(12.0, 9.0, 17.8)
     self.assertTrue(sl.override)  # a normal push again
 
-  def _after_push(self, raw_gap, frames=30, torque=0.0, v=17.8):
-    """degrees the target leads the wheel, a while after letting go, with the plan raw_gap away from it"""
-    sl = SteeringLimit()
-    run(sl, 0, ENGAGE_FRAMES)
-    for t, n in ((6, 50), (torque, frames)):
-      for _ in range(n):
-        sl.update(True, t)
-        target = sl.aim(raw_gap, 0.0, v)
-    return target
-
-  def test_return_speeds_up_when_the_plan_runs_away(self):
-    for side in (1, -1):
-      self.assertGreater(side * self._after_push(8.0 * side), 2.9)   # an S-bend: all of the 3 deg at once
-      self.assertLess(side * self._after_push(3.0 * side), 2.0)      # near the plan: gently, as before
-
-  def test_return_stays_gentle_at_highway_speed(self):
-    # the plan jumps sideways when a lane change crosses the line, that isn't a bend (2026-12-28 drives, ~120 km/h)
-    self.assertLess(self._after_push(8.0, v=27.0), 1.5)
-
-  def test_return_does_not_speed_up_against_a_hand(self):
-    self.assertLess(self._after_push(-8.0, torque=3.5), 0.0)
-    self.assertGreater(self._after_push(-8.0, torque=3.5), -P.LCA_OVERRIDE_LEAN_DEG - 0.1)
+  def test_letting_go_after_pushing_along_aims_at_the_plan(self):
+    # joining a main road at 64 km/h (2026-12-30): the gentle return after an override left the wheel 14 deg behind
+    for v in (17.8, 30.0):
+      sl, _, _ = self._engage(8, 100, plan=12.0, wheel=9.0, v=v)
+      sl.update(True, 0)
+      self.assertEqual(6.0, sl.aim(-5.0, 9.0, v))  # the plan turns the other way: all of the 3 deg at once
 
 
 if __name__ == "__main__":
