@@ -61,6 +61,10 @@ class CarControllerParams:
   LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
   LCA_OVERRIDE_LEAN_DEG = 1.0     # while the driver steers, aim this far from the wheel toward openpilot's plan; a far target felt stiff
   LCA_OVERRIDE_LEAN_FULL = 30     # limit from which it leans fully, less below
+  # Engaging means "take over from here": pushing along with openpilot isn't an override yet, until the hand has relaxed
+  # for this long or pushes against it
+  LCA_ENGAGE_TIME = 2.0           # s
+  LCA_ENGAGE_LIMIT = 300          # strength it builds up to meanwhile, about half of full
   # In a curve the car's self-centering pushes the wheel straight, and the light pull can't hold it: engaging with the
   # wheel already turned, openpilot stayed out, and a nudge let the wheel spring back (2026-12-28 drives). There the
   # strength stays at what holds the wheel, about 60-120 at 1.3-2 m/s^2. Straight roads and lane changes on them: 0.
@@ -76,6 +80,10 @@ class CarControllerParams:
   LCA_RETURN_ACCEL = [40., 10.]   # deg/s^2
   LCA_RETURN_GAIN = 2.            # 1/s
   LCA_RETURN_DONE = 0.3           # deg
+  # ... but not in a bend that runs away from the wheel: hands off in an S-bend it fell 14 deg behind (2026-12-30)
+  LCA_RETURN_BEHIND = [3., 6.]    # deg between plan and wheel where the return speeds up
+  LCA_RETURN_CATCH_UP = 40.       # deg/s
+  LCA_RETURN_CATCH_UP_SPEEDS = [19., 22.]  # m/s, faded out over this: on the highway the plan also jumps in lane changes
   LCA_RETURN_RESIST = 1.5         # driver torque against the return where it starts slowing down, stopped at CLIMB_PAUSE
   # Meanwhile the strength follows the hand: it climbs slower the more the driver still pushes against the return, and
   # settles at the light pull (LIMIT_OVERRIDE) from EASE_FROM on. Climbing against a hand that only eased off for a moment gave ~1 tap/s

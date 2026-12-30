@@ -20,6 +20,8 @@ class SteeringLimit:
   down, and the strength follows the hand: the climb slows, and from RETURN_EASE_FROM on it settles at the light pull that
   the override has too, so there is little left to collapse at ENTER (= a tap). A driver who steers towards the plan only pauses the climb.
 
+  Right after engaging, a push along with openpilot helps it instead of weakening it.
+
   In a curve the light pull is raised to what holds the wheel against the car's self-centering, unless the driver pushes
   firmly out of the curve or steers in tighter than the plan. The same to both sides, and nothing on a straight road.
   """
@@ -35,6 +37,7 @@ class SteeringLimit:
     self.rate = 0.0         # deg/s of the target
     self.side = 0.0         # where the plan is from the wheel, > 0 left
     self.resisting = False  # the driver pushes away from the plan
+    self.assist = 0.0       # s left in which a push along with openpilot isn't an override: just engaged
     self.road = 0.0         # deg, slow average of the wheel: the curve of the road without lane changes
     self.hold = 0.0         # strength that holds the wheel in this curve, 0 = not in a curve
 
@@ -61,13 +64,20 @@ class SteeringLimit:
       self.drv_filt = 0.0
       self.returning = False
       self.resisting = False
+      self.assist = P.LCA_ENGAGE_TIME
       return self.limit
 
     drv = abs(driver_torque)
     # positive torque and angles are to the left. With the wheel on the plan there is nothing to resist
     self.resisting = driver_torque * self.side < 0 and abs(self.side) > P.LCA_RETURN_DONE
     self.drv_filt += P.LCA_OVERRIDE_LP_ALPHA * (drv - self.drv_filt)
-    if drv > P.LCA_OVERRIDE_ENTER:
+    if drv > P.LCA_OVERRIDE_ENTER and self.resisting:
+      self.assist = 0.0
+    elif drv < P.LCA_OVERRIDE_EXIT:
+      self.assist = max(0.0, self.assist - DT_CTRL)
+    helping = self.assist > 0 and drv > P.LCA_OVERRIDE_ENTER
+
+    if drv > P.LCA_OVERRIDE_ENTER and not helping:
       self.override = True
     elif drv < P.LCA_OVERRIDE_EXIT:
       self.override = False
@@ -89,6 +99,8 @@ class SteeringLimit:
         # the driver steers back to the plan themselves: keep the light pull, blending out as the wheel gets there
         target = float(np.interp(abs(self.side), [P.LCA_RETURN_DONE, P.LCA_OVERRIDE_HELP_DEG], [target, P.LCA_LIMIT_OVERRIDE]))
       target = max(target, hold)
+    elif helping:
+      target = max(self.limit, P.LCA_ENGAGE_LIMIT)
     else:
       target = P.LCA_LIMIT_MAX
     if self.limit > target:
@@ -115,6 +127,9 @@ class SteeringLimit:
     fades with the limit: even at limit 0 the EPS pulls toward a target away from the wheel. After that the target
     returns to the plan gradually."""
     P = self.P
+    behind = abs(plan_angle - wheel_angle)
+    # bounds how hard the EPS pulls toward a plan far from the wheel
+    plan_angle = float(np.clip(plan_angle, wheel_angle - P.MAX_ERR_DEG, wheel_angle + P.MAX_ERR_DEG))
     self.side = plan_angle - wheel_angle
     self._update_hold(wheel_angle, v_ego)
     if self.override:
@@ -130,7 +145,8 @@ class SteeringLimit:
     gap = plan_angle - self.target
     self.rate = min(self.rate + np.interp(v_ego, P.LCA_RETURN_SPEEDS, P.LCA_RETURN_ACCEL) * DT_CTRL,
                     max(np.interp(v_ego, P.LCA_RETURN_SPEEDS, P.LCA_RETURN_RATE), P.LCA_RETURN_GAIN * abs(gap)))
-    step = self.rate * DT_CTRL
+    catch_up = np.interp(behind, P.LCA_RETURN_BEHIND, [0.0, P.LCA_RETURN_CATCH_UP]) * np.interp(v_ego, P.LCA_RETURN_CATCH_UP_SPEEDS, [1.0, 0.0])
+    step = max(self.rate, catch_up) * DT_CTRL
     if self.resisting:
       step *= np.interp(self.drv_filt, [P.LCA_RETURN_RESIST, P.LCA_CLIMB_PAUSE], [1.0, 0.0])
       # and closer to the wheel, down to the lean the override starts with. Already there halfway to ENTER, so crossing

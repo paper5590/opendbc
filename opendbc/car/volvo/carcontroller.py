@@ -1,5 +1,3 @@
-import numpy as np
-
 from opendbc.can.packer import CANPacker
 from opendbc.car import Bus
 from opendbc.car.flexray_box import FlexRayBoxConfig, FlexRayBoxSession
@@ -92,19 +90,12 @@ class CarController(CarControllerBase):
       # Get desired steering angle from controlsd (LatControlAngle)
       apply_angle = actuators.steeringAngleDeg  # degrees
 
-      # Cap |commanded - actual| to bound EPS fight torque during driver override.
-      # In normal driving the gap stays well under MAX_ERR_DEG so this is a no-op.
-      apply_angle = float(np.clip(
-        apply_angle,
-        CS.out.steeringAngleDeg - CarControllerParams.MAX_ERR_DEG,
-        CS.out.steeringAngleDeg + CarControllerParams.MAX_ERR_DEG,
-      ))
-
       # Steering torque limit: full when openpilot steers alone, light while the driver steers
       limit = self.steering_limit.update(lat_active, CS.out.steeringTorque)
 
-      # While the driver overrides, only lean slightly from the wheel toward the plan: a target far from the wheel
-      # doubled the driver's effort in a lane change. When they let go, return to the plan gradually.
+      # At most MAX_ERR_DEG from the wheel. While the driver overrides, only lean slightly from the wheel toward the
+      # plan: a target far from the wheel doubled the driver's effort in a lane change. When they let go, return to the
+      # plan gradually.
       apply_angle = self.steering_limit.aim(apply_angle, CS.out.steeringAngleDeg, CS.out.vEgo)
       if not CC.latActive:
         apply_angle = CS.out.steeringAngleDeg
