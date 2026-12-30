@@ -80,10 +80,6 @@ class CarControllerParams:
   LCA_RETURN_ACCEL = [40., 10.]   # deg/s^2
   LCA_RETURN_GAIN = 2.            # 1/s
   LCA_RETURN_DONE = 0.3           # deg
-  # ... but not in a bend that runs away from the wheel: hands off in an S-bend it fell 14 deg behind (2026-12-30)
-  LCA_RETURN_BEHIND = [3., 6.]    # deg between plan and wheel where the return speeds up
-  LCA_RETURN_CATCH_UP = 40.       # deg/s
-  LCA_RETURN_CATCH_UP_SPEEDS = [19., 22.]  # m/s, faded out over this: on the highway the plan also jumps in lane changes
   LCA_RETURN_RESIST = 1.5         # driver torque against the return where it starts slowing down, stopped at CLIMB_PAUSE
   # Meanwhile the strength follows the hand: it climbs slower the more the driver still pushes against the return, and
   # settles at the light pull (LIMIT_OVERRIDE) from EASE_FROM on. Climbing against a hand that only eased off for a moment gave ~1 tap/s

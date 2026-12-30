@@ -127,7 +127,6 @@ class SteeringLimit:
     fades with the limit: even at limit 0 the EPS pulls toward a target away from the wheel. After that the target
     returns to the plan gradually."""
     P = self.P
-    behind = abs(plan_angle - wheel_angle)
     # bounds how hard the EPS pulls toward a plan far from the wheel
     plan_angle = float(np.clip(plan_angle, wheel_angle - P.MAX_ERR_DEG, wheel_angle + P.MAX_ERR_DEG))
     self.side = plan_angle - wheel_angle
@@ -145,8 +144,7 @@ class SteeringLimit:
     gap = plan_angle - self.target
     self.rate = min(self.rate + np.interp(v_ego, P.LCA_RETURN_SPEEDS, P.LCA_RETURN_ACCEL) * DT_CTRL,
                     max(np.interp(v_ego, P.LCA_RETURN_SPEEDS, P.LCA_RETURN_RATE), P.LCA_RETURN_GAIN * abs(gap)))
-    catch_up = np.interp(behind, P.LCA_RETURN_BEHIND, [0.0, P.LCA_RETURN_CATCH_UP]) * np.interp(v_ego, P.LCA_RETURN_CATCH_UP_SPEEDS, [1.0, 0.0])
-    step = max(self.rate, catch_up) * DT_CTRL
+    step = self.rate * DT_CTRL
     if self.resisting:
       step *= np.interp(self.drv_filt, [P.LCA_RETURN_RESIST, P.LCA_CLIMB_PAUSE], [1.0, 0.0])
       # and closer to the wheel, down to the lean the override starts with. Already there halfway to ENTER, so crossing
