@@ -15,6 +15,10 @@ SPEED_TO_MS = 0.003977
 GAS_IDLE_CMA = 20
 GAS_IDLE_SPA = 0
 
+# SPA: CRUISE_SET_SPEED_POSITION to mph. Fitted on 42 set speeds from 20 to 86 mph
+SET_SPEED_OFFSET = 11
+SET_SPEED_PER_MPH = 3.552
+
 # FlexRay box: frames older than this many 100 Hz updates are stale, matches VOLVO_FLEXRAY_FRAME_MAX_AGE_US in volvo.h
 FLEXRAY_FRAME_MAX_AGE = 25
 FLEXRAY_FRAMES = ("VCU_STATUS_0E", "VCU_STATUS_1C", "SWM", "RADAR_INFO", "CRUISE")
@@ -29,6 +33,7 @@ class CarState(CarStateBase):
     self.flexray_frame_age = dict.fromkeys(FLEXRAY_FRAMES, FLEXRAY_FRAME_MAX_AGE + 1)
     self.flexray_set_speed = 0.  # m/s, 0 = unknown
     self.cruise_enabled_prev = False
+    self.cruise_set_speed = 0.  # m/s, 0 = unknown
     self.cruise_last_disabled_frame = 0
     self.cruise_double_tap_active = False
     self.gas_pressed_prev = False
@@ -49,6 +54,14 @@ class CarState(CarStateBase):
     self.msg_lca_4 = {}
     self.msg_lca_6 = {}
     self.msg_lca_7 = {}
+
+  def update_set_speed(self, cruise_enabled: bool, position: float) -> float:
+    """The car stops sending the set speed while it follows a car: keep the last one until cruise is off"""
+    if not cruise_enabled:
+      self.cruise_set_speed = 0.
+    elif position > 0:
+      self.cruise_set_speed = (position + SET_SPEED_OFFSET) / SET_SPEED_PER_MPH * CV.MPH_TO_MS
+    return self.cruise_set_speed
 
   def update_flexray(self, cp, ret: structs.CarState) -> tuple[bool, bool, bool, bool]:
     """(gas pressed, cruise enabled, left blinker, right blinker) from the FlexRay box, which must match volvo.h.
@@ -126,6 +139,7 @@ class CarState(CarStateBase):
     elif self.is_spa:
       # SPA: byte 0 bit 1, inverted (0 = cruise on, 1 = cruise off)
       cruise_raw = cp_pt.vl["BUS1_CRUISE_CONTROL"]["CRUISE_CONTROL_SPA_ENABLED"] == 1
+      ret.cruiseState.speed = self.update_set_speed(cruise_raw, cp_pt.vl["BUS1_CRUISE_CONTROL"]["CRUISE_SET_SPEED_POSITION"])
     else:
       # CMA: two separate boolean signals
       cruise_raw = cp_pt.vl["BUS1_CRUISE_CONTROL"]["CRUISE_CONTROL_ENABLED"] == 1 or cp_pt.vl["BUS1_CRUISE_CONTROL"]["CRUISE_CONTROL_ENABLED_IDLE_TRAFFIC"] == 1
@@ -155,7 +169,8 @@ class CarState(CarStateBase):
     self.cruise_enabled_prev = cruise_raw
     self.gas_pressed_prev = ret.gasPressed
     ret.cruiseState.available = True  # TODO: Determine actual availability
-    ret.cruiseState.speed = self.flexray_set_speed  # TODO: without the FlexRay box
+    if self.flexray_box_monitor is not None:
+      ret.cruiseState.speed = self.flexray_set_speed  # TODO: CMA without the FlexRay box
     ret.cruiseState.nonAdaptive = False
     ret.cruiseState.standstill = ret.standstill # False # Todo: Find cruise control standstill signal
 
