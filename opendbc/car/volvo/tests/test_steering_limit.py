@@ -1,5 +1,7 @@
 import unittest
 
+import numpy as np
+
 from opendbc.car.volvo.steering_limit import SteeringLimit
 from opendbc.car.volvo.values import CarControllerParams as P
 
@@ -27,7 +29,7 @@ class TestSteeringLimit(unittest.TestCase):
     self.assertTrue(all(x == P.LCA_LIMIT_MAX for x in run(self.sl, P.LCA_OVERRIDE_ENTER, 300)))
 
   def test_driver_takes_over_fast(self):
-    out = run(self.sl, -9, 25)  # driver steers left
+    out = run(self.sl, 9, 25)  # driver steers left
     self.assertLessEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
 
   def test_gentle_push_keeps_light_pull_firm_push_fades(self):
@@ -48,7 +50,7 @@ class TestSteeringLimit(unittest.TestCase):
       left, right = SteeringLimit(), SteeringLimit()
       run(left, 0, ENGAGE_FRAMES)
       run(right, 0, ENGAGE_FRAMES)
-      self.assertEqual(run(left, -t, 300), run(right, t, 300))
+      self.assertEqual(run(left, t, 300), run(right, -t, 300))
 
   def test_light_steering_keeps_override(self):
     # torque between EXIT and ENTER after an override: the driver is still steering, stay light
@@ -85,8 +87,8 @@ class TestSteeringLimit(unittest.TestCase):
     run(self.sl, 7, 50)
     self.sl.aim(3.0, 0.0, V)
     run(self.sl, 0, 50)
-    self.sl.aim(3.0, 0.0, V)                 # the plan is to the left, positive torque pushes right
-    out = run(self.sl, 3.8, 60)
+    self.sl.aim(3.0, 0.0, V)                 # the plan is to the left, negative torque pushes right
+    out = run(self.sl, -3.8, 60)
     self.assertLess(out[-1], out[0] - 30)
     self.assertGreaterEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
     self.assertTrue(all(a - b <= P.LCA_RETURN_EASE_RATE * 0.01 + 1e-6 for a, b in zip(out[:-1], out[1:], strict=True)))
@@ -96,7 +98,7 @@ class TestSteeringLimit(unittest.TestCase):
     self.sl.aim(3.0, 0.0, V)
     reached = run(self.sl, 0, 50)[-1]
     self.sl.aim(3.0, 0.0, V)
-    self.assertGreaterEqual(min(run(self.sl, -3.8, 60)), reached)
+    self.assertGreaterEqual(min(run(self.sl, 3.8, 60)), reached)
 
   def test_steady_hand_on_the_line_stays_strong(self):
     # the wheel is where openpilot wants it: a hand pushing 3 resists nothing, the strength must not fade
@@ -143,7 +145,7 @@ class TestSteeringLimit(unittest.TestCase):
   def test_resisting_stops_the_target(self):
     self._release()
     self._return(20)
-    held = self._return(60, torque=3.5)
+    held = self._return(60, torque=-3.5)
     self.assertLess(held[-1] - held[30], 0.01)
 
   def test_target_never_holds_the_wheel_back(self):
@@ -154,8 +156,8 @@ class TestSteeringLimit(unittest.TestCase):
 
   def test_no_jump_when_driver_takes_over_again(self):
     self._release()
-    before = self._return(20) + self._return(40, torque=3.9)
-    self.sl.update(True, 5)
+    before = self._return(20) + self._return(40, torque=-3.9)
+    self.sl.update(True, -5)
     self.assertLess(abs(self.sl.aim(3.0, 0.0, V) - before[-1]), 0.25)
 
   def test_leans_slightly_toward_plan_while_driver_steers(self):
@@ -175,7 +177,7 @@ class TestSteeringLimit(unittest.TestCase):
     for t, n in ((6, 100), (0, 1), (torque, frames)):
       out = []
       for _ in range(n):
-        out.append(sl.update(True, t))
+        out.append(sl.update(True, -t))
         sl.aim(3.0, 0.0, V)
     return out
 
@@ -192,7 +194,7 @@ class TestSteeringLimit(unittest.TestCase):
       run(sl, 0, ENGAGE_FRAMES)
       for t, n in ((push, 100), (1, 3), (3, 100)):
         for _ in range(n):
-          sl.update(True, t)
+          sl.update(True, -t)
           sl.aim(3.0, 0.0, V)
       self.assertFalse(sl.override)
       self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE, sl.limit, delta=1)
@@ -205,10 +207,10 @@ class TestSteeringLimit(unittest.TestCase):
         sl.update(True, torque)
         sl.aim(plan, 0.0, V)
       return sl.limit
-    for side in (1, -1):  # positive torque is to the right, positive angles are to the left
-      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE, settled(-9 * side, 3.0 * side), delta=1)     # toward it
-      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, settled(9 * side, 3.0 * side), delta=1)  # away: out of the way
-      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, settled(-9 * side, 0.2 * side), delta=1) # nearly there
+    for side in (1, -1):  # positive torque and angles are to the left
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE, settled(9 * side, 3.0 * side), delta=1)     # toward it
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, settled(-9 * side, 3.0 * side), delta=1)  # away: out of the way
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, settled(9 * side, 0.2 * side), delta=1) # nearly there
 
   def test_no_tap_when_the_hand_eases_off_for_a_moment(self):
     sl = SteeringLimit()
@@ -218,10 +220,109 @@ class TestSteeringLimit(unittest.TestCase):
     for _ in range(5):
       for t, n in ((1, 40), (3, 30), (5, 30)):
         for _ in range(n):
-          out.append(sl.update(True, t))
+          out.append(sl.update(True, -t))
           sl.aim(3.0, 0.0, V)
     self.assertLess(max(out), 80)
     self.assertLess(max(x - y for x, y in zip(out[:-15], out[15:], strict=True)), 50)
+
+  # In a curve the car's own self-centering pushes the wheel straight, so the light pull alone let it spring back
+  def _curve(self, torque, wheel, plan, frames=200, v=27.5, sl=None):
+    """strength per frame, driving in a curve long enough to know it is one"""
+    if sl is None:
+      sl = SteeringLimit()
+      for _ in range(1000):
+        sl.update(True, 0)
+        sl.aim(wheel, wheel, v)
+    out = []
+    for _ in range(frames):
+      out.append(sl.update(True, torque))
+      sl.aim(plan, wheel, v)
+    return out
+
+  def test_curve_keeps_the_strength_to_hold_the_wheel(self):
+    for side in (1, -1):
+      helping = self._curve(8 * side, 7 * side, 9 * side)
+      nudged_out = self._curve(-5 * side, 7 * side, 9 * side)
+      self.assertGreater(min(helping), 100)     # logs of 2026-12-28: 60-120 just held the wheel in a curve like this
+      self.assertGreater(min(nudged_out), 100)
+      self.assertLess(helping[-1], 0.5 * P.LCA_LIMIT_MAX)  # but nowhere near full: the driver steers
+
+  def test_curve_firm_push_out_still_gets_it_out_of_the_way(self):
+    for side in (1, -1):
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, self._curve(-12 * side, 7 * side, 9 * side)[-1], delta=1)
+
+  def test_curve_never_adds_force_against_steering_in_tighter(self):
+    # the plan is outside of the wheel: holding would push the driver out, on top of the self-centering
+    for side in (1, -1):
+      self.assertAlmostEqual(P.LCA_LIMIT_OVERRIDE_MIN, self._curve(9 * side, 9 * side, 6 * side)[-1], delta=1)
+
+  def test_curve_is_the_same_left_and_right(self):
+    for torque in (-12, -7, -5, -3, 3, 5, 8, 12):
+      self.assertEqual(self._curve(torque, 7, 9), self._curve(-torque, -7, -9))
+
+  def test_curve_known_when_engaging_in_it(self):
+    # 37 km/h, the wheel held at 50 deg before engaging
+    sl = SteeringLimit()
+    for _ in range(600):
+      sl.update(False, 8)
+      sl.aim(50, 50, 10.3)
+    self.assertGreater(self._curve(8, 50, 53, v=10.3, sl=sl)[-1], 100)
+
+  def test_straight_lane_change_has_no_curve_hold(self):
+    # ~3 deg out and back at 120 km/h, the plan first back to the old lane, then on to the new one
+    for side in (1, -1):
+      sl = SteeringLimit()
+      run(sl, 0, ENGAGE_FRAMES)
+      for i in range(400):
+        wheel = side * 3.0 * np.sin(np.pi * i / 200) if i < 400 else 0.0
+        sl.update(True, 5 * side if i < 200 else -5 * side)
+        sl.aim(-2.0 * side if i < 100 else wheel + side, wheel, 33.3)
+        self.assertEqual(0.0, sl.hold, i)
+
+  # Engaging with a hand already on the wheel: "take over from here". On 2026-12-30 a push along with openpilot, 0.3 s after
+  # engaging in a bend, kept it at the light pull
+  def _engage(self, torque, frames, plan=-12.0, wheel=-9.0, v=17.8):
+    sl = SteeringLimit()
+    sl.update(False, 1)
+    sl.aim(wheel, wheel, v)
+    out = []
+    for i in range(frames):
+      out.append(sl.update(True, torque if i > 25 else 0))
+      aim = sl.aim(plan, wheel, v)
+    return sl, out, aim
+
+  def test_pushing_along_while_engaging_does_not_weaken_it(self):
+    for side in (1, -1):
+      sl, out, aim = self._engage(8 * side, 200, plan=12.0 * side, wheel=9.0 * side)
+      self.assertTrue(all(b >= a for a, b in zip(out[:-1], out[1:], strict=True)))
+      self.assertAlmostEqual(P.LCA_ENGAGE_LIMIT, out[-1], delta=1)  # not full either: the driver is still steering
+      self.assertEqual(12.0 * side, aim)                            # and it aims at the plan, not just off the wheel
+
+  def test_pushing_against_it_right_after_engaging_takes_over(self):
+    for side in (1, -1):
+      sl, out, _ = self._engage(-8 * side, 100, plan=12.0 * side, wheel=9.0 * side)
+      self.assertTrue(sl.override)
+      self.assertLessEqual(out[-1], P.LCA_LIMIT_OVERRIDE)
+      # taken over once: pushing along again is a normal override, like the second half of a lane change
+      run(sl, 8 * side, 50)
+      self.assertLess(sl.limit, P.LCA_ENGAGE_LIMIT / 2)
+
+  def test_engage_assist_ends_after_the_hand_relaxes(self):
+    sl, _, _ = self._engage(8, 150, plan=12.0, wheel=9.0)
+    for _ in range(int(P.LCA_ENGAGE_TIME * 100)):
+      sl.update(True, 0)
+      sl.aim(12.0, 9.0, 17.8)
+    for _ in range(50):
+      sl.update(True, 8)
+      sl.aim(12.0, 9.0, 17.8)
+    self.assertTrue(sl.override)  # a normal push again
+
+  def test_letting_go_after_pushing_along_aims_at_the_plan(self):
+    # joining a main road at 64 km/h (2026-12-30): the gentle return after an override left the wheel 14 deg behind
+    for v in (17.8, 30.0):
+      sl, _, _ = self._engage(8, 100, plan=12.0, wheel=9.0, v=v)
+      sl.update(True, 0)
+      self.assertEqual(6.0, sl.aim(-5.0, 9.0, v))  # the plan turns the other way: all of the 3 deg at once
 
 
 if __name__ == "__main__":
