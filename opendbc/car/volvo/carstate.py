@@ -77,7 +77,7 @@ class CarState(CarStateBase):
     #ret.steeringAngleDeg = cp_party.vl['SAS']['SAS_ANGLE_SENSOR']
 
     # Driver steering torque feedback (used for driver override detection)
-    ret.steeringTorque = -cp_party.vl['DRIVER_INPUT']['STEERING_DRIVER_INPUT']  # Car right turn is negative, openpilot right turn is positive
+    ret.steeringTorque = cp_party.vl['DRIVER_INPUT']['STEERING_DRIVER_INPUT']  # positive is to the left, like the steering angle
     ret.steeringPressed = abs(cp_party.vl['DRIVER_INPUT']['STEERING_DRIVER_INPUT']) > 2
 
     # EPS status - placeholder until actual signal is found
