@@ -3,7 +3,7 @@ from enum import IntFlag
 
 from opendbc.car.structs import CarParams
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms
-from opendbc.car.flexray_box import DATA_RATE_5M, FlexRayBoxConfig, FlexRayRoute
+from opendbc.car.flexray_box import FlexRayBoxConfig, FlexRayRoute
 from opendbc.car.lateral import AngleSteeringLimits
 from opendbc.car.docs_definitions import CarDocs, CarHarness, CarParts
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
@@ -14,6 +14,7 @@ Ecu = CarParams.Ecu
 class VolvoFlags(IntFlag):
   FLEXRAY_BOX = 1  # bus 1 is the FlexRay box's CAN-FD link instead of the front_1 CAN
   FLEXRAY_RECORD_ONLY = 2  # never engage
+  FLEXRAY_FAST_LINK = 4  # the panda firmware can do 5 Mbit/s on the box's link, set by openpilot
 
 
 # True: with the FlexRay box, openpilot only listens and never engages. For a car where VCU_STATUS_0E (cruise) and
@@ -26,7 +27,9 @@ FLEXRAY_BOX_CONFIG = FlexRayBoxConfig(bus=1, routes=(
   FlexRayRoute(14, cycle_mask=0x3),  # VCU_STATUS_0E: cruise
   FlexRayRoute(28, cycle_mask=0x3),  # VCU_STATUS_1C: gas
   FlexRayRoute(20, cycle_mask=0x3),  # SWM: blinkers
-), data_rate=DATA_RATE_5M)  # the link at 5 Mbit/s: 2.5 times as much fits, for recording
+  FlexRayRoute(31, cycle_mask=0x3),  # RADAR_INFO: blind spot, even cycles
+  FlexRayRoute(36, cycle_mask=0x3, cycle_base=3),  # CRUISE: set speed, only valid in these cycles
+))
 
 
 class CarControllerParams:
@@ -59,6 +62,18 @@ class CarControllerParams:
   LCA_OVERRIDE_EXIT = 2    # a brief relax mid lane change doesn't end the override (a tap when it rebuilds and re-collapses)
   LCA_OVERRIDE_LEAN_DEG = 1.0     # while the driver steers, aim this far from the wheel toward openpilot's plan; a far target felt stiff
   LCA_OVERRIDE_LEAN_FULL = 30     # limit from which it leans fully, less below
+  # Engaging means "take over from here": pushing along with openpilot isn't an override yet, until the hand has relaxed
+  # for this long or pushes against it
+  LCA_ENGAGE_TIME = 2.0           # s
+  LCA_ENGAGE_LIMIT = 300          # strength it builds up to meanwhile, about half of full
+  # In a curve the car's self-centering pushes the wheel straight, and the light pull can't hold it: engaging with the
+  # wheel already turned, openpilot stayed out, and a nudge let the wheel spring back (2026-12-28 drives). There the
+  # strength stays at what holds the wheel, about 60-120 at 1.3-2 m/s^2. Straight roads and lane changes on them: 0.
+  LCA_CURVE_LAT_ACCEL = [0.7, 3.0]  # m/s^2, from the wheel angle and speed
+  LCA_CURVE_HOLD = [45., 245.]      # counts, starts at LIMIT_OVERRIDE
+  LCA_CURVE_DEG_TO_ACCEL = 4.0e-4   # lateral accel / (speed^2 * wheel angle in deg), about 1 / (steering ratio * wheelbase)
+  LCA_CURVE_LP_TAU = 3.0            # s, how long the wheel must be turned: longer than one side of a lane change
+  LCA_CURVE_PUSH_OUT = [5., 10.]    # driver torque out of the curve where the hold fades to nothing
   # After an override the target returns to the plan gradually, as on the Ford. At once, a relaxed hand while holding the car
   # to one side of its lane got pulled ~2 deg to the centre and pushed back: a tap every second.
   LCA_RETURN_SPEEDS = [8., 22.]   # m/s

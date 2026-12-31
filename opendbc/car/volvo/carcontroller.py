@@ -1,8 +1,6 @@
-import numpy as np
-
 from opendbc.can.packer import CANPacker
 from opendbc.car import Bus
-from opendbc.car.flexray_box import FlexRayBoxConfig, FlexRayBoxSession
+from opendbc.car.flexray_box import DATA_RATE_2M, DATA_RATE_5M, FlexRayBoxConfig, FlexRayBoxSession
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.volvo.live_testing import LiveTestingManager
 from opendbc.car.volvo.volvocan import create_lca_message, create_pscm_message, create_lca_3_message, create_lca_2_message, create_lca_4_message, create_lca_5_message, create_lca_6_message, create_lca_7_message, create_speed_message, create_speed_2_message, create_speed_3_message, create_0x1a_message, create_gear_position_message, create_egsm_message, create_pscm_related_message
@@ -50,12 +48,15 @@ class CarController(CarControllerBase):
     self.headlight_lowering = 0
 
   def _start_flexray_box(self, monitor) -> None:
-    config, setup = FLEXRAY_BOX_CONFIG, ()
+    # at 5 Mbit/s 2.5 times as much fits, for recording. The frames openpilot reads fit at 2 too
+    data_rate = DATA_RATE_5M if self.CP.flags & VolvoFlags.FLEXRAY_FAST_LINK else DATA_RATE_2M
+    routes, setup = FLEXRAY_BOX_CONFIG.routes, ()
     self.headlight_lowering = headlight_lowering.offset(self.CP.alternativeExperience)  # tilt counts, 0 = off
     if self.headlight_lowering:
-      config = FlexRayBoxConfig(config.bus, config.routes + (headlight_lowering.ROUTE,), config.data_rate)
+      routes += (headlight_lowering.ROUTE,)
       setup = headlight_lowering.SETUP_COMMANDS
       monitor.watch.add(headlight_lowering.TARGET)
+    config = FlexRayBoxConfig(FLEXRAY_BOX_CONFIG.bus, routes, data_rate)
     self.flexray_box_session = FlexRayBoxSession(config, record=True, setup=setup)
 
   def update(self, CC, CS, now_nanos):
@@ -92,19 +93,12 @@ class CarController(CarControllerBase):
       # Get desired steering angle from controlsd (LatControlAngle)
       apply_angle = actuators.steeringAngleDeg  # degrees
 
-      # Cap |commanded - actual| to bound EPS fight torque during driver override.
-      # In normal driving the gap stays well under MAX_ERR_DEG so this is a no-op.
-      apply_angle = float(np.clip(
-        apply_angle,
-        CS.out.steeringAngleDeg - CarControllerParams.MAX_ERR_DEG,
-        CS.out.steeringAngleDeg + CarControllerParams.MAX_ERR_DEG,
-      ))
-
       # Steering torque limit: full when openpilot steers alone, light while the driver steers
       limit = self.steering_limit.update(lat_active, CS.out.steeringTorque)
 
-      # While the driver overrides, only lean slightly from the wheel toward the plan: a target far from the wheel
-      # doubled the driver's effort in a lane change. When they let go, return to the plan gradually.
+      # At most MAX_ERR_DEG from the wheel. While the driver overrides, only lean slightly from the wheel toward the
+      # plan: a target far from the wheel doubled the driver's effort in a lane change. When they let go, return to the
+      # plan gradually.
       apply_angle = self.steering_limit.aim(apply_angle, CS.out.steeringAngleDeg, CS.out.vEgo)
       if not CC.latActive:
         apply_angle = CS.out.steeringAngleDeg

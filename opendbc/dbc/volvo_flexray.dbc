@@ -51,6 +51,14 @@ BO_ 20 SWM: 32 XXX
 BO_ 28 VCU_STATUS_1C: 32 XXX
  SG_ ACCEL_PEDAL : 6|15@0+ (0.00390625,0) [0|100] "%" XXX
 
+BO_ 31 RADAR_INFO: 32 XXX
+ SG_ BLIND_SPOT_LEFT : 11|1@0+ (1,0) [0|1] "" XXX
+ SG_ BLIND_SPOT_RIGHT : 14|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 36 CRUISE: 32 XXX
+ SG_ CRUISE_SET_SPEED_DISPLAYED : 119|8@0+ (1,0) [0|255] "" XXX
+ SG_ CRUISE_SET_SPEED : 155|12@0+ (0.03125,0) [0|127.96875] "m/s" XXX
+
 CM_ SG_ 20 LEFT_SIGNAL_ACTIVE "Steady for the whole indication";
 CM_ SG_ 20 RIGHT_SIGNAL_ACTIVE "Steady for the whole indication";
 
@@ -81,3 +89,9 @@ CM_ SG_ 30 MAXIMUM_LIGHTS "High beam (maximum lights) on: 1 off, 2 on. Followed 
 VAL_ 30 MAXIMUM_LIGHTS 1 "off" 2 "on";
 CM_ BO_ 40 "Vehicle side. Only AUTO_MAXIMUM_LIGHTS is known, and only in cycles 1 mod 8 (1, 9, 17 ... 57); it is 0 in the other cycles, so read it with a cycle filter (FlexRayRoute(40, cycle_mask=7, cycle_base=1)).";
 CM_ SG_ 40 AUTO_MAXIMUM_LIGHTS "Automatic high beam (maximum lights) switched on: follows the switch and the cluster symbol within about 1 s. Found on 2026-12-26 parked: switched on and off every 5 s for a minute, all 10 changes matched";
+CM_ BO_ 31 "Vehicle side, even cycles only: odd cycles carry other data. Found by Joey from hibrad's Polestar 2 drive and notes; the names and layout from Thomas' StarPilot DBC.";
+CM_ SG_ 31 BLIND_SPOT_LEFT "On the XC40 on 2026-12-26: on exactly for the 3 cars that overtook on the left. Both sides are on for about 0.5 s after the car starts (Thomas)";
+CM_ SG_ 31 BLIND_SPOT_RIGHT "Matched on the Polestar 2. Not seen on the XC40 yet: nothing overtook on the right";
+CM_ BO_ 36 "Vehicle side. The set speed signals are only valid where cycle % 4 == 3. Both keep their value when cruise turns off; before cruise is first used they read 30 km/h (28.7 m/s signal).";
+CM_ SG_ 36 CRUISE_SET_SPEED_DISPLAYED "The number on the dashboard, in its units: km/h on the XC40, mph on the Polestar 2. Found by Joey from hibrad's Polestar 2 drive and notes";
+CM_ SG_ 36 CRUISE_SET_SPEED "The speed cruise holds, from Thomas' StarPilot DBC. A little below the dashboard number, like the car's speed: on the XC40 37.2 km/h at 39, 39.2 at 41, 97.1 at 100, while driving at 37.6, 39.8 and 98.5";

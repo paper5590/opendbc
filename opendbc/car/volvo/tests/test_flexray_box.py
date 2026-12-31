@@ -34,9 +34,9 @@ def frame59(tilt, counter):
   return bytes(frame)
 
 
-def forwarded(name, values, source=fb.SRC_ECU):
+def forwarded(name, values, source=fb.SRC_ECU, cycle=4):
   addr, dat, bus = FLEXRAY.make_can_msg(name, 1, values)
-  return fb.forward_id(source, addr, 4), dat, bus
+  return fb.forward_id(source, addr, cycle), dat, bus
 
 
 class TestVolvoFlexRayBox(unittest.TestCase):
@@ -51,7 +51,7 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     self.acks: list = []
     self.tilt59: int | None = None  # forward VCU1's frame 59 with this tilt, in both cycles of each control frame
 
-  def _step(self, n=1, heartbeat=True, cruise=False, gas=0., blinker=(0, 0)):
+  def _step(self, n=1, heartbeat=True, cruise=False, gas=0., blinker=(0, 0), blindspot=(0, 0), set_speed=27.):
     """n control frames of car, openpilot and panda together. None = the frame is missing"""
     for _ in range(n):
       msgs = [MID.make_can_msg('SPEED', 0, {'SPEED': 3000})]
@@ -63,6 +63,10 @@ class TestVolvoFlexRayBox(unittest.TestCase):
         msgs.append(forwarded('VCU_STATUS_0E', {'CRUISE_ENABLED': int(cruise)}))
       if blinker is not None:
         msgs.append(forwarded('SWM', {'LEFT_SIGNAL_ACTIVE': blinker[0], 'RIGHT_SIGNAL_ACTIVE': blinker[1]}, fb.SRC_VEHICLE))
+      if blindspot is not None:
+        msgs.append(forwarded('RADAR_INFO', {'BLIND_SPOT_LEFT': blindspot[0], 'BLIND_SPOT_RIGHT': blindspot[1]}, fb.SRC_VEHICLE))
+      if set_speed is not None:
+        msgs.append(forwarded('CRUISE', {'CRUISE_SET_SPEED': set_speed, 'CRUISE_SET_SPEED_DISPLAYED': 100}, fb.SRC_VEHICLE, cycle=7))
       msgs += self.acks
       self.acks = []
       if self.tilt59 is not None:
@@ -173,12 +177,43 @@ class TestVolvoFlexRayBox(unittest.TestCase):
     self.assertFalse(CS.leftBlinker)
     self.assertTrue(CS.cruiseState.enabled)
 
+  def test_blind_spot(self):
+    self._start()
+    for blindspot in ((0, 0), (1, 0), (0, 1), (1, 1)):
+      CS = self._step(blindspot=blindspot)
+      self.assertEqual((CS.leftBlindspot, CS.rightBlindspot), tuple(map(bool, blindspot)))
+
+  def test_lost_blind_spot_frame_turns_it_off(self):
+    self._start()
+    self.assertTrue(self._step(11, blindspot=(1, 1)).leftBlindspot)
+    CS = self._step(26, blindspot=None)
+    self.assertFalse(CS.leftBlindspot or CS.rightBlindspot)
+
+  def test_set_speed(self):
+    """the speed cruise holds, in m/s: the dashboard shows a little more (CRUISE_SET_SPEED_DISPLAYED)"""
+    self._start()
+    for set_speed in (10.34375, 26.96875):
+      self.assertAlmostEqual(self._step(set_speed=set_speed).cruiseState.speed, set_speed)
+
+  def test_set_speed_only_in_its_cycles(self):
+    """frame 36 carries other data in the cycles where cycle % 4 != 3"""
+    self._start()
+    self._step(set_speed=26.96875)
+    other = forwarded('CRUISE', {'CRUISE_SET_SPEED': 5.}, fb.SRC_VEHICLE, cycle=4)
+    CS = self.CI.update([(1 + self.frame * 10_000_000, [other])])
+    self.assertAlmostEqual(CS.cruiseState.speed, 26.96875)
+
+  def test_lost_set_speed_frame(self):
+    self._start()
+    self.assertAlmostEqual(self._step(11).cruiseState.speed, 27.)
+    self.assertEqual(self._step(26, set_speed=None).cruiseState.speed, 0.)
+
   def test_subscribes_disengaged(self):
     self._start()
     self._step()
     cmds = [dat for address, dat, _ in self.sends if address == fb.CANID_CMD]
-    # frames 14 (cruise), 28 (gas) and 20 (blinkers), every 4th cycle
-    self.assertEqual(cmds, [fb.build_cmd(fb.CMD_SUBSCRIBE, 1, bytes([2, 3, 14, 0, 3, 0, 28, 0, 3, 0, 20, 0, 3, 0]))])
+    # frames 14 (cruise), 28 (gas), 20 (blinkers) and 31 (blind spot) every 4th cycle; 36 (set speed) in cycles 3, 7, ...
+    self.assertEqual(cmds, [fb.build_cmd(fb.CMD_SUBSCRIBE, 1, bytes([2, 5, 14, 0, 3, 0, 28, 0, 3, 0, 20, 0, 3, 0, 31, 0, 3, 0, 36, 0, 3, 3]))])
 
   def _lowering(self, on=True, level=1):
     self._start()
@@ -195,9 +230,15 @@ class TestVolvoFlexRayBox(unittest.TestCase):
       out += self.sends
     return out
 
+  def test_stays_at_2m_without_a_fast_panda(self):
+    self._start()
+    self.box_acks = True
+    self.assertNotIn(fb.CMD_SET_DATA_RATE, [s[1][1] for s in self._sent(1000) if s[0] == fb.CANID_CMD])
+
   def test_asks_for_5m(self):
     """once subscribed, the box is asked to run its link at 5 Mbit/s, which the panda allows (see _step)"""
     self._start()
+    self.CP.flags |= VolvoFlags.FLEXRAY_FAST_LINK.value
     self.box_acks = True
     cmds = [s[1] for s in self._sent(100) if s[0] == fb.CANID_CMD]
     self.assertIn(fb.build_cmd(fb.CMD_SET_DATA_RATE, cmds.index(next(c for c in cmds if c[1] == fb.CMD_SET_DATA_RATE)) + 1,
