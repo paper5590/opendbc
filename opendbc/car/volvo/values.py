@@ -3,7 +3,7 @@ from enum import IntFlag
 
 from opendbc.car.structs import CarParams
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms
-from opendbc.car.flexray_box import DATA_RATE_5M, FlexRayBoxConfig, FlexRayRoute
+from opendbc.car.flexray_box import FlexRayBoxConfig, FlexRayRoute
 from opendbc.car.lateral import AngleSteeringLimits
 from opendbc.car.docs_definitions import CarDocs, CarHarness, CarParts
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
@@ -14,6 +14,7 @@ Ecu = CarParams.Ecu
 class VolvoFlags(IntFlag):
   FLEXRAY_BOX = 1  # bus 1 is the FlexRay box's CAN-FD link instead of the front_1 CAN
   FLEXRAY_RECORD_ONLY = 2  # never engage
+  FLEXRAY_FAST_LINK = 4  # the panda firmware can do 5 Mbit/s on the box's link, set by openpilot
 
 
 # True: with the FlexRay box, openpilot only listens and never engages. For a car where VCU_STATUS_0E (cruise) and
@@ -28,7 +29,7 @@ FLEXRAY_BOX_CONFIG = FlexRayBoxConfig(bus=1, routes=(
   FlexRayRoute(20, cycle_mask=0x3),  # SWM: blinkers
   FlexRayRoute(31, cycle_mask=0x3),  # RADAR_INFO: blind spot, even cycles
   FlexRayRoute(36, cycle_mask=0x3, cycle_base=3),  # CRUISE: set speed, only valid in these cycles
-), data_rate=DATA_RATE_5M)  # the link at 5 Mbit/s: 2.5 times as much fits, for recording
+))
 
 
 class CarControllerParams:

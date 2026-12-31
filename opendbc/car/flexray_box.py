@@ -236,6 +236,7 @@ class RecordingStatus:
   frames_recorded: int = 0  # of those, received in the last round. The box follows up to 64, more take turns
   rate: float = 0.          # Hz, the median of the recorded frames
   lost: float = 0.          # share of the frames the box should have sent that didn't arrive
+  slow_link: bool = False   # at 2 Mbit/s: less fits
 
 
 @dataclass(frozen=True)
@@ -457,7 +458,7 @@ class FlexRayBoxSession:
         lost = max(0., 1. - after.received.total() / max(sent, 1))
         rate = statistics.median(counts) / ((after.nanos - before.nanos) * 1e-9)
         self.recorded_frame = self.frame
-        self._set_recording(RecordingStatus("degraded" if lost > RECORD_MAX_LOST else "ok", len(found), len(counts), rate, lost))
+        self._set_recording(RecordingStatus("degraded" if lost > RECORD_MAX_LOST else "ok", len(found), len(counts), rate, lost, data_rate == DATA_RATE_2M))
 
   def _set_recording(self, recording: RecordingStatus) -> None:
     if recording.state != self.recording.state:

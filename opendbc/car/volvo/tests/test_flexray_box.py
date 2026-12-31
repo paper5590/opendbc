@@ -230,9 +230,15 @@ class TestVolvoFlexRayBox(unittest.TestCase):
       out += self.sends
     return out
 
+  def test_stays_at_2m_without_a_fast_panda(self):
+    self._start()
+    self.box_acks = True
+    self.assertNotIn(fb.CMD_SET_DATA_RATE, [s[1][1] for s in self._sent(1000) if s[0] == fb.CANID_CMD])
+
   def test_asks_for_5m(self):
     """once subscribed, the box is asked to run its link at 5 Mbit/s, which the panda allows (see _step)"""
     self._start()
+    self.CP.flags |= VolvoFlags.FLEXRAY_FAST_LINK.value
     self.box_acks = True
     cmds = [s[1] for s in self._sent(100) if s[0] == fb.CANID_CMD]
     self.assertIn(fb.build_cmd(fb.CMD_SET_DATA_RATE, cmds.index(next(c for c in cmds if c[1] == fb.CMD_SET_DATA_RATE)) + 1,
